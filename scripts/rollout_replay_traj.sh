@@ -3,12 +3,12 @@ set -euo pipefail
 
 PROJECT_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
-CONDA_ENV="${CONDA_ENV:-/cpfs01/lcx_workspace/envs/lcx-ctrl-world}"
-CKPT_PATH="${CKPT_PATH:-/cpfs01/lcx_workspace/Ctrl-World/model_ckpt/libero2/checkpoint-140000.pt}"
-SVD_MODEL_PATH="${SVD_MODEL_PATH:-/cpfs01/lcx_workspace/models/stabilityai/stable-video-diffusion-img2vid}"
-CLIP_MODEL_PATH="${CLIP_MODEL_PATH:-/cpfs01/lcx_workspace/models/openai/clip-vit-base-patch32}"
-DATASET_ROOT_PATH="${DATASET_ROOT_PATH:-/cpfs01/lcx_workspace/Ctrl-World/dataset_example}"
-DATASET_META_INFO_PATH="${DATASET_META_INFO_PATH:-/cpfs01/lcx_workspace/Ctrl-World/dataset_meta_info}"
+CONDA_ENV="${CONDA_ENV:-/mnt/data/lcx/envs/lcx-ctrl-world}"
+CKPT_PATH="${CKPT_PATH:-/mnt/data/lcx/Ctrl-World/model_ckpt/libero2/checkpoint-140000.pt}"
+SVD_MODEL_PATH="${SVD_MODEL_PATH:-/mnt/data/lcx/models/stabilityai/stable-video-diffusion-img2vid}"
+CLIP_MODEL_PATH="${CLIP_MODEL_PATH:-/mnt/data/lcx/models/openai/clip-vit-base-patch32}"
+DATASET_ROOT_PATH="${DATASET_ROOT_PATH:-/mnt/data/lcx/Ctrl-World/dataset_example}"
+DATASET_META_INFO_PATH="${DATASET_META_INFO_PATH:-/mnt/data/lcx/Ctrl-World/dataset_meta_info}"
 
 CUDA_VISIBLE_DEVICES="${CUDA_VISIBLE_DEVICES:-4}"
 DATASET_NAMES="${DATASET_NAMES:-libero_spatial2}"
