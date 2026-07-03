@@ -141,7 +141,17 @@ CUDA_VISIBLE_DEVICES=7 python scripts/convert_libero_spatial_to_ctrlworld.py \
   --height 192 --width 320 \
   --val-ratio 0.1
 ```
-
+eg. 
+```bash
+CUDA_VISIBLE_DEVICES=7 python scripts/convert_libero_spatial_to_ctrlworld.py \
+  --src-root /mnt/data/lcx3/dataset/libero_object/ \
+  --dataset-root /mnt/data/lcx3/dataset/dataset_example_libero/ \
+  --meta-root /mnt/data/lcx3/dataset/dateset_meta_info/ \
+  --dataset-name object \
+  --svd-model-path /mnt/data/lcx3/checkpoint/ctrl_world/svd/svd_model/ \
+  --height 192 --width 320 \
+  --val-ratio 0.1
+```
 ### (4) 在 LIBERO 上后训练（两阶段）
 
 **阶段一**：适配 LIBERO 机体与环境
