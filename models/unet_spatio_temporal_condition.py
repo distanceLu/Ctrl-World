@@ -1,5 +1,7 @@
 from dataclasses import dataclass
 from typing import Dict, Optional, Tuple, Union
+import inspect
+
 
 import torch
 import torch.nn as nn
@@ -244,6 +246,10 @@ class UNetSpatioTemporalConditionModel(ModelMixin, ConfigMixin, UNet2DConditionL
             kernel_size=3,
             padding=1,
         )
+
+    def _set_gradient_checkpointing(self, module, value=False):
+        if hasattr(module, "gradient_checkpointing"):
+            module.gradient_checkpointing = value
 
     @property
     def attn_processors(self) -> Dict[str, AttentionProcessor]:
@@ -490,23 +496,22 @@ class UNetSpatioTemporalConditionModel(ModelMixin, ConfigMixin, UNet2DConditionL
             if not is_final_block and forward_upsample_size:
                 upsample_size = down_block_res_samples[-1].shape[2:]
 
+            # Build kwargs based on what the block accepts (diffusers version compatibility)
+            forward_params = inspect.signature(upsample_block.forward).parameters
+            kwargs = {
+                "hidden_states": sample,
+                "temb": emb,
+                "res_hidden_states_tuple": res_samples,
+                "image_only_indicator": image_only_indicator,
+            }
+
             if hasattr(upsample_block, "has_cross_attention") and upsample_block.has_cross_attention:
-                sample = upsample_block(
-                    hidden_states=sample,
-                    temb=emb,
-                    res_hidden_states_tuple=res_samples,
-                    encoder_hidden_states=encoder_hidden_states,
-                    upsample_size=upsample_size,
-                    image_only_indicator=image_only_indicator,
-                )
-            else:
-                sample = upsample_block(
-                    hidden_states=sample,
-                    temb=emb,
-                    res_hidden_states_tuple=res_samples,
-                    upsample_size=upsample_size,
-                    image_only_indicator=image_only_indicator,
-                )
+                kwargs["encoder_hidden_states"] = encoder_hidden_states
+
+            if "upsample_size" in forward_params:
+                kwargs["upsample_size"] = upsample_size
+
+            sample = upsample_block(**kwargs)
 
         # 6. post-process
         sample = self.conv_norm_out(sample)
