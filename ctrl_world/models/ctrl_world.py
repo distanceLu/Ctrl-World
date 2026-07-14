@@ -1,7 +1,7 @@
 # from diffusers import StableVideoDiffusionPipeline
-from models.pipeline_stable_video_diffusion import StableVideoDiffusionPipeline
-from models.pipeline_ctrl_world import CtrlWorldDiffusionPipeline
-from models.unet_spatio_temporal_condition import UNetSpatioTemporalConditionModel
+from ctrl_world.models.pipeline_stable_video_diffusion import StableVideoDiffusionPipeline
+from ctrl_world.models.pipeline_ctrl_world import CtrlWorldDiffusionPipeline
+from ctrl_world.models.unet_spatio_temporal_condition import UNetSpatioTemporalConditionModel
 
 import numpy as np
 import torch

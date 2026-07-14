@@ -1,0 +1,18 @@
+[build-system]
+requires = ["setuptools>=69", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "ctrl-world"
+version = "0.1.0"
+description = "Ctrl-World: controllable generative world model for robot manipulation"
+readme = "readme.md"
+requires-python = ">=3.11"
+license = { file = "LICENSE.txt" }
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["ctrl_world*"]
+
+[tool.setuptools.package-data]
+"ctrl_world.models.action_adapter" = ["*.pth"]

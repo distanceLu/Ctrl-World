@@ -1,8 +1,6 @@
+#!/usr/bin/env python3
+from runpy import run_module
 
-# from openpi.training import config as config_pi
-# from openpi.policies import policy_config
-# from openpi_client import image_tools
-import numpy as np
 
 
 from accelerate import Accelerator
@@ -701,4 +699,4 @@ if __name__ == "__main__":
 
 # CUDA_VISIBLE_DEVICES=0 python rollout_replay_traj.py
         
-        
+ 
