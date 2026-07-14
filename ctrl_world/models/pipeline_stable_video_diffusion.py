@@ -26,7 +26,7 @@ from diffusers.image_processor import PipelineImageInput
 # import from our own models instead  of diffusers
 # from diffusers.models import AutoencoderKLTemporalDecoder, UNetSpatioTemporalConditionModel
 from diffusers.models import AutoencoderKLTemporalDecoder
-from models.unet_spatio_temporal_condition import UNetSpatioTemporalConditionModel
+from ctrl_world.models.unet_spatio_temporal_condition import UNetSpatioTemporalConditionModel
 
 from diffusers.schedulers import EulerDiscreteScheduler
 from diffusers.utils import BaseOutput, is_torch_xla_available, logging, replace_example_docstring

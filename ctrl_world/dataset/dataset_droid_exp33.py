@@ -197,7 +197,7 @@ class Dataset_mix(Dataset):
 
 if __name__ == "__main__":
 
-    from config import wm_args
+    from ctrl_world.config import wm_args
     args = wm_args()
     train_dataset = Dataset_mix(args,mode="val")
     train_loader = torch.utils.data.DataLoader(
