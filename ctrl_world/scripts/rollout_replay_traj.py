@@ -624,7 +624,7 @@ if __name__ == "__main__":
         assert first_latent.shape == (1, 4, expected_h, expected_w), f"Expected first_latent shape (1, 4, {expected_h}, {expected_w}), got {first_latent.shape}"
         for i in range(Agent.args.num_history*4):
             his_cond.append(first_latent)  # (1, 4, 72, 40)
-            his_joint.append(joint_pos_gt[0:1])  # (1, 7)
+            his_joint.append(joint_pos_gt[0:1])  # (1, 8)
             his_eef.append(eef_gt[0:1])  # (1, 7)
 
         # interact loop
