@@ -145,9 +145,15 @@ class Dataset_mix(Dataset):
         with open(ann_file, "r") as f:
             label = json.load(f)
             
-        # map latent frame index to state index by configured down_sample
-        joint_len = len(label['observation.state.joint_position'])-1
-        frame_len = np.floor(joint_len / self.args.down_sample)
+        # Map latent frame index to state index by configured down_sample.
+        # DROID includes joint positions, while some custom datasets only
+        # provide frame-aligned Cartesian state.
+        if 'observation.state.joint_position' in label:
+            state_len = len(label['observation.state.joint_position'])
+        else:
+            state_len = len(label['observation.state.cartesian_position'])
+        latent_len = int(label.get('video_length', state_len))
+        frame_len = min(latent_len - 1, np.floor((state_len - 1) / self.args.down_sample))
         skip = random.randint(1, 2)
         skip_his = int(skip*4)
         p = random.random()

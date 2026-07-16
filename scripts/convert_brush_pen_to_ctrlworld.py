@@ -1,0 +1,380 @@
+#!/usr/bin/env python3
+"""Convert timestamped Brush Pen sessions to Ctrl-World latent format.
+
+The full-rate ``camera_pool`` stream defines the output timeline. Each pool
+frame is paired with the nearest 3D frame and TCP pose. Camera views are VAE
+encoded independently; repeated 3D matches reuse the same latent.
+"""
+
+from __future__ import annotations
+
+import argparse
+import csv
+import json
+import random
+from pathlib import Path
+from typing import Iterable
+
+import numpy as np
+import torch
+from PIL import Image, ImageOps
+
+
+IMAGE_SUFFIXES = {".jpg", ".jpeg", ".png"}
+TIMESTAMP_UNITS_PER_SECOND = 1_000_000.0
+
+
+def _image_timestamp(path: Path) -> int:
+    return int(path.name.split(".", 1)[0])
+
+
+def _list_timestamped_images(directory: Path) -> tuple[np.ndarray, list[Path]]:
+    items: list[tuple[int, Path]] = []
+    for path in directory.iterdir():
+        if path.suffix.lower() not in IMAGE_SUFFIXES:
+            continue
+        try:
+            items.append((_image_timestamp(path), path))
+        except ValueError:
+            continue
+    items.sort(key=lambda item: (item[0], item[1].name))
+    if not items:
+        raise RuntimeError(f"No timestamped images found in {directory}")
+    return (
+        np.asarray([item[0] for item in items], dtype=np.int64),
+        [item[1] for item in items],
+    )
+
+
+def _load_pose_csv(path: Path) -> tuple[np.ndarray, np.ndarray, int]:
+    rows: list[tuple[int, list[float]]] = []
+    bad_rows = 0
+    with path.open("r", encoding="utf-8", newline="") as file:
+        for row in csv.reader(file):
+            if len(row) < 7:
+                bad_rows += 1
+                continue
+            try:
+                timestamp = int(row[0])
+                pose = [float(value) for value in row[1:7]]
+            except ValueError:
+                # Some recordings contain the header after an initial data row.
+                if row[0].strip().lower() != "timestamp":
+                    bad_rows += 1
+                continue
+            if not np.isfinite(pose).all():
+                bad_rows += 1
+                continue
+            rows.append((timestamp, pose))
+    if not rows:
+        raise RuntimeError(f"No valid poses found in {path}")
+    rows.sort(key=lambda item: item[0])
+    timestamps = np.asarray([item[0] for item in rows], dtype=np.int64)
+    poses = np.asarray([item[1] for item in rows], dtype=np.float32)
+    # Keep the latest value for duplicate timestamps.
+    keep = np.r_[timestamps[1:] != timestamps[:-1], True]
+    return timestamps[keep], poses[keep], bad_rows
+
+
+def _nearest_indices(reference: np.ndarray, query: np.ndarray) -> np.ndarray:
+    if reference.ndim != 1 or reference.size == 0:
+        raise ValueError("reference timestamps must be a non-empty 1D array")
+    positions = np.searchsorted(reference, query, side="left")
+    right = np.clip(positions, 0, reference.size - 1)
+    left = np.clip(positions - 1, 0, reference.size - 1)
+    choose_left = np.abs(query - reference[left]) <= np.abs(reference[right] - query)
+    return np.where(choose_left, left, right).astype(np.int64)
+
+
+def _estimate_fps(timestamps: np.ndarray) -> float:
+    deltas = np.diff(timestamps)
+    deltas = deltas[deltas > 0]
+    if deltas.size == 0:
+        return 0.0
+    return float(TIMESTAMP_UNITS_PER_SECOND / np.median(deltas))
+
+
+def _discover_sessions(src_root: Path) -> list[Path]:
+    sessions = []
+    for meta_path in src_root.glob("*/*/session_meta.json"):
+        session = meta_path.parent
+        if (
+            (session / "camera_pool").is_dir()
+            and (session / "camera_3d_2d").is_dir()
+            and (session / "robot_state" / "tool_pose.csv").is_file()
+        ):
+            sessions.append(session)
+    return sorted(sessions, key=lambda path: str(path.relative_to(src_root)))
+
+
+def _split_sessions(
+    sessions: list[Path], val_session_count: int, val_ratio: float, seed: int
+) -> set[Path]:
+    if len(sessions) < 2:
+        return set()
+    if val_session_count > 0:
+        count = min(val_session_count, len(sessions) - 1)
+    else:
+        count = min(max(1, int(round(len(sessions) * val_ratio))), len(sessions) - 1)
+    shuffled = list(sessions)
+    random.Random(seed).shuffle(shuffled)
+    return set(shuffled[:count])
+
+
+def _load_resized_image(path: Path, height: int, width: int) -> torch.Tensor:
+    with Image.open(path) as image:
+        image = image.convert("RGB")
+        image = ImageOps.fit(
+            image,
+            (width, height),
+            method=Image.Resampling.BICUBIC,
+            centering=(0.5, 0.5),
+        )
+        array = np.asarray(image, dtype=np.uint8).copy()
+    return torch.from_numpy(array).permute(2, 0, 1).float().div_(127.5).sub_(1.0)
+
+
+def _encode_paths(
+    paths: list[Path],
+    vae,
+    height: int,
+    width: int,
+    batch_size: int,
+    device: torch.device,
+) -> torch.Tensor:
+    latents: list[torch.Tensor] = []
+    vae_dtype = next(vae.parameters()).dtype
+    with torch.no_grad():
+        for start in range(0, len(paths), batch_size):
+            batch_paths = paths[start : start + batch_size]
+            pixels = torch.stack(
+                [_load_resized_image(path, height, width) for path in batch_paths]
+            ).to(device=device, dtype=vae_dtype)
+            latent = vae.encode(pixels).latent_dist.sample()
+            latent = latent.mul(vae.config.scaling_factor).cpu()
+            latents.append(latent)
+    return torch.cat(latents, dim=0)
+
+
+def _percentiles(values: Iterable[np.ndarray]) -> dict[str, list[float]]:
+    arrays = list(values)
+    if not arrays:
+        raise RuntimeError("No training actions available for stat.json")
+    merged = np.concatenate(arrays, axis=0)
+    return {
+        "state_01": np.percentile(merged, 1, axis=0).tolist(),
+        "state_99": np.percentile(merged, 99, axis=0).tolist(),
+    }
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--src-root", required=True)
+    parser.add_argument("--dataset-root", required=True)
+    parser.add_argument("--meta-root", required=True)
+    parser.add_argument("--dataset-name", default="brush_pen")
+    parser.add_argument("--svd-model-path", required=True)
+    parser.add_argument("--instruction", default="brush with the pen")
+    parser.add_argument("--height", type=int, default=192)
+    parser.add_argument("--width", type=int, default=320)
+    parser.add_argument("--batch-size", type=int, default=32)
+    parser.add_argument("--sample-stride", type=int, default=1)
+    parser.add_argument("--val-session-count", type=int, default=4)
+    parser.add_argument("--val-ratio", type=float, default=0.167)
+    parser.add_argument("--split-seed", type=int, default=2026)
+    parser.add_argument("--warn-3d-gap-ms", type=float, default=300.0)
+    parser.add_argument("--max-sessions", type=int, default=0)
+    parser.add_argument("--resume", action="store_true")
+    args = parser.parse_args()
+
+    if args.height % 8 or args.width % 8:
+        raise ValueError("height and width must be divisible by 8")
+    if args.batch_size <= 0 or args.sample_stride <= 0:
+        raise ValueError("batch-size and sample-stride must be positive")
+
+    src_root = Path(args.src_root)
+    sessions = _discover_sessions(src_root)
+    if args.max_sessions > 0:
+        sessions = sessions[: args.max_sessions]
+    if not sessions:
+        raise RuntimeError(f"No Brush Pen sessions found under {src_root}")
+    val_sessions = _split_sessions(
+        sessions, args.val_session_count, args.val_ratio, args.split_seed
+    )
+
+    dataset_dir = Path(args.dataset_root) / args.dataset_name
+    meta_dir = Path(args.meta_root) / args.dataset_name
+    for split in ("train", "val"):
+        (dataset_dir / "annotation" / split).mkdir(parents=True, exist_ok=True)
+        (dataset_dir / "latent_videos" / split).mkdir(parents=True, exist_ok=True)
+    meta_dir.mkdir(parents=True, exist_ok=True)
+
+    from diffusers.models import AutoencoderKLTemporalDecoder
+
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    vae = AutoencoderKLTemporalDecoder.from_pretrained(
+        args.svd_model_path, subfolder="vae"
+    ).to(device)
+    vae.eval()
+
+    train_samples: list[dict] = []
+    val_samples: list[dict] = []
+    train_actions: list[np.ndarray] = []
+    session_summaries: list[dict] = []
+    warn_gap_units = args.warn_3d_gap_ms * TIMESTAMP_UNITS_PER_SECOND / 1000.0
+
+    for episode_id, session in enumerate(sessions):
+        split = "val" if session in val_sessions else "train"
+        episode_name = str(episode_id)
+        ann_path = dataset_dir / "annotation" / split / f"{episode_name}.json"
+        latent_dir = dataset_dir / "latent_videos" / split / episode_name
+        pool_latent_path = latent_dir / "0.pt"
+        camera_3d_latent_path = latent_dir / "1.pt"
+
+        pool_ts, pool_paths = _list_timestamped_images(session / "camera_pool")
+        camera_3d_ts, camera_3d_paths = _list_timestamped_images(
+            session / "camera_3d_2d"
+        )
+        pose_ts, poses, bad_pose_rows = _load_pose_csv(
+            session / "robot_state" / "tool_pose.csv"
+        )
+        camera_3d_idx = _nearest_indices(camera_3d_ts, pool_ts)
+        pose_idx = _nearest_indices(pose_ts, pool_ts)
+        camera_3d_gap = np.abs(pool_ts - camera_3d_ts[camera_3d_idx])
+        pose_gap = np.abs(pool_ts - pose_ts[pose_idx])
+        action7 = np.concatenate(
+            [poses[pose_idx], np.zeros((len(pool_ts), 1), dtype=np.float32)], axis=1
+        )
+
+        if args.resume and ann_path.exists() and pool_latent_path.exists() and camera_3d_latent_path.exists():
+            pool_latent = torch.load(pool_latent_path, map_location="cpu")
+            camera_3d_latent = torch.load(camera_3d_latent_path, map_location="cpu")
+            if len(pool_latent) != len(pool_ts) or len(camera_3d_latent) != len(pool_ts):
+                raise RuntimeError(f"Resume length mismatch for {session}")
+        else:
+            pool_latent = _encode_paths(
+                pool_paths, vae, args.height, args.width, args.batch_size, device
+            )
+            unique_3d_idx, inverse_3d_idx = np.unique(
+                camera_3d_idx, return_inverse=True
+            )
+            unique_3d_latent = _encode_paths(
+                [camera_3d_paths[int(index)] for index in unique_3d_idx],
+                vae,
+                args.height,
+                args.width,
+                args.batch_size,
+                device,
+            )
+            camera_3d_latent = unique_3d_latent[
+                torch.from_numpy(inverse_3d_idx).long()
+            ]
+            latent_dir.mkdir(parents=True, exist_ok=True)
+            torch.save(pool_latent, pool_latent_path)
+            torch.save(camera_3d_latent, camera_3d_latent_path)
+
+        if pool_latent.shape[0] != len(pool_ts) or camera_3d_latent.shape[0] != len(pool_ts):
+            raise RuntimeError(f"Latent alignment failed for {session}")
+
+        rel_session = str(session.relative_to(src_root))
+        ann = {
+            "texts": [args.instruction],
+            "episode_id": episode_id,
+            "success": 1,
+            "video_length": len(pool_ts),
+            "state_length": len(pool_ts),
+            "raw_length": len(pool_ts),
+            "videos": [],
+            "latent_videos": [
+                {"latent_video_path": f"latent_videos/{split}/{episode_name}/0.pt"},
+                {"latent_video_path": f"latent_videos/{split}/{episode_name}/1.pt"},
+            ],
+            "states": action7.tolist(),
+            "observation.state.cartesian_position": action7[:, :6].tolist(),
+            "observation.state.gripper_position": action7[:, 6].tolist(),
+            "source": {
+                "session": rel_session,
+                "camera_order": ["camera_pool", "camera_3d_2d"],
+                "pool_frame_names": [path.name for path in pool_paths],
+                "camera_3d_frame_names": [
+                    camera_3d_paths[int(index)].name for index in camera_3d_idx
+                ],
+                "pool_timestamps": pool_ts.tolist(),
+                "camera_3d_gap_us": camera_3d_gap.tolist(),
+                "pose_gap_us": pose_gap.tolist(),
+            },
+        }
+        ann_path.write_text(
+            json.dumps(ann, ensure_ascii=False), encoding="utf-8"
+        )
+
+        samples = val_samples if split == "val" else train_samples
+        samples.extend(
+            {"episode_id": episode_id, "frame_ids": [frame_id]}
+            for frame_id in range(0, len(pool_ts), args.sample_stride)
+        )
+        if split == "train":
+            train_actions.append(action7)
+
+        over_gap = int(np.count_nonzero(camera_3d_gap > warn_gap_units))
+        summary = {
+            "episode_id": episode_id,
+            "session": rel_session,
+            "split": split,
+            "num_pool_frames": len(pool_ts),
+            "num_3d_frames": len(camera_3d_ts),
+            "num_unique_3d_matches": int(np.unique(camera_3d_idx).size),
+            "repeated_3d_ratio": float(1.0 - np.unique(camera_3d_idx).size / len(pool_ts)),
+            "pool_fps": _estimate_fps(pool_ts),
+            "max_3d_gap_ms": float(camera_3d_gap.max() / 1000.0),
+            "p95_3d_gap_ms": float(np.percentile(camera_3d_gap, 95) / 1000.0),
+            "num_3d_gap_warnings": over_gap,
+            "max_pose_gap_ms": float(pose_gap.max() / 1000.0),
+            "bad_pose_rows": bad_pose_rows,
+        }
+        session_summaries.append(summary)
+        print(
+            f"[{split}] {rel_session}: pool={len(pool_ts)}, 3d={len(camera_3d_ts)}, "
+            f"fps={summary['pool_fps']:.2f}, repeated_3d={summary['repeated_3d_ratio']:.1%}, "
+            f"3d_gap>={args.warn_3d_gap_ms:g}ms: {over_gap}"
+        )
+
+    (meta_dir / "train_sample.json").write_text(
+        json.dumps(train_samples, ensure_ascii=False), encoding="utf-8"
+    )
+    (meta_dir / "val_sample.json").write_text(
+        json.dumps(val_samples, ensure_ascii=False), encoding="utf-8"
+    )
+    (meta_dir / "stat.json").write_text(
+        json.dumps(_percentiles(train_actions), ensure_ascii=False, indent=2),
+        encoding="utf-8",
+    )
+    pool_fps_values = [item["pool_fps"] for item in session_summaries if item["pool_fps"] > 0]
+    summary = {
+        "dataset_dir": str(dataset_dir.resolve()),
+        "meta_dir": str(meta_dir.resolve()),
+        "num_sessions": len(sessions),
+        "num_train_sessions": len(sessions) - len(val_sessions),
+        "num_val_sessions": len(val_sessions),
+        "num_train_samples": len(train_samples),
+        "num_val_samples": len(val_samples),
+        "num_cams": 2,
+        "camera_order": ["camera_pool", "camera_3d_2d"],
+        "action_dim": 7,
+        "down_sample": 1,
+        "height": args.height,
+        "width": args.width,
+        "sample_stride": args.sample_stride,
+        "warn_3d_gap_ms": args.warn_3d_gap_ms,
+        "recommended_fps": float(np.median(pool_fps_values)),
+        "sessions": session_summaries,
+    }
+    (meta_dir / "conversion_summary.json").write_text(
+        json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8"
+    )
+    print(json.dumps({key: value for key, value in summary.items() if key != "sessions"}, indent=2))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

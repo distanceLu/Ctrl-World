@@ -594,6 +594,11 @@ if __name__ == "__main__":
     parser.add_argument('--dataset_names', type=str, default=None)
     parser.add_argument('--dataset_cfgs', type=str, default=None)
     parser.add_argument('--num_cams', type=int, default=None)
+    parser.add_argument('--num_history', type=int, default=None)
+    parser.add_argument('--num_frames', type=int, default=None)
+    parser.add_argument('--action_dim', type=int, default=None)
+    parser.add_argument('--fps', type=int, default=None,
+                        help='Video FPS conditioning value; use the converted dataset summary as guidance.')
     parser.add_argument('--num_workers', type=int, default=None)
     parser.add_argument('--max_bad_sample_retries', type=int, default=None)
     parser.add_argument('--vae_encode_batch_size', type=int, default=None)

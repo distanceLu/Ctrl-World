@@ -387,7 +387,7 @@ class agent():
         else:
             joint_pos = np.array(anno.get("observation.state.joint_position", []))
             if joint_pos.size == 0:
-                joint_pos = np.zeros((car_action.shape[0], 8), dtype=np.float32)
+                joint_pos = np.zeros((length, 8), dtype=np.float32)
             else:
                 gripper = np.array(anno.get("observation.state.gripper_position", np.zeros(joint_pos.shape[0])))
                 if gripper.ndim == 1:
@@ -556,8 +556,15 @@ if __name__ == "__main__":
     parser.add_argument('--num_cams', type=int, default=None)
     parser.add_argument('--height', type=int, default=None)
     parser.add_argument('--width', type=int, default=None)
+    parser.add_argument('--fps', type=int, default=None)
+    parser.add_argument('--num_history', type=int, default=None)
+    parser.add_argument('--num_frames', type=int, default=None)
+    parser.add_argument('--action_dim', type=int, default=None)
+    parser.add_argument('--skip_step', type=int, default=None)
+    parser.add_argument('--num_inference_steps', type=int, default=None)
     parser.add_argument('--interact_num', type=int, default=None)
     parser.add_argument('--pred_step', type=int, default=None)
+    parser.add_argument('--save_dir', type=str, default=None)
     parser.add_argument(
         '--label_video_rows',
         type=int,
@@ -687,7 +694,7 @@ if __name__ == "__main__":
         uuid = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
         filename_video = f"{args.save_dir}/{task_name}/video/time_{uuid}_traj_{val_id_i}_{start_idx_i}_{pred_step}_{text_id}.mp4"
         os.makedirs(os.path.dirname(filename_video), exist_ok=True)
-        mediapy.write_video(filename_video, video, fps=4)
+        mediapy.write_video(filename_video, video, fps=args.fps)
         print(f"Saving video to {filename_video}")
         print("##########################################################################")
 
