@@ -48,6 +48,8 @@ class Dataset_mix(Dataset):
         dataset_cfgs = args.dataset_cfgs.split('+')
         self.prob = args.prob
         self.num_cams = int(getattr(args, "num_cams", 3))
+        self.action_cond_key = str(getattr(args, "action_cond_key", "auto") or "auto")
+        self.action_dim = int(getattr(args, "action_dim", 7))
         for dataset_name, dataset_cfg in zip(dataset_names, dataset_cfgs):
             data_json_path = f'{dataset_meta_info_path}/{dataset_cfg}/{mode}_sample.json'
      
@@ -60,7 +62,10 @@ class Dataset_mix(Dataset):
             self.samples_len.append(len(samples))
 
             # prepare normalization
-            with open(f'{dataset_meta_info_path}/{dataset_name}/stat.json', "r") as f:
+            stat_path = f'{dataset_meta_info_path}/{dataset_cfg}/stat.json'
+            if not os.path.exists(stat_path):
+                stat_path = f'{dataset_meta_info_path}/{dataset_name}/stat.json'
+            with open(stat_path, "r") as f:
                 data_stat = json.load(f)
                 state_p01 = np.array(data_stat['state_01'])[None,:]
                 state_p99 = np.array(data_stat['state_99'])[None,:]
@@ -128,6 +133,35 @@ class Dataset_mix(Dataset):
         rdata = (data - clip_min) / clip_range * (data_max - data_min) + data_min
         return rdata
 
+    def _legacy_eef_pose_action(self, label, state_id):
+        cartesian_pose = np.array(label['observation.state.cartesian_position'])[state_id]
+        gripper_pose = np.array(label['observation.state.gripper_position'])[state_id][..., np.newaxis]
+        return np.concatenate((cartesian_pose, gripper_pose), axis=-1)
+
+    def _get_action_condition(self, label, state_id):
+        action_key = self.action_cond_key
+        if action_key == "auto":
+            if "actions" in label:
+                action_key = "actions"
+            elif "policy_action" in label:
+                action_key = "policy_action"
+            else:
+                action_key = "eef_pose"
+
+        if action_key in {"eef_pose", "cartesian_pose", "legacy_eef_pose"}:
+            action = self._legacy_eef_pose_action(label, state_id)
+        else:
+            if action_key not in label:
+                available = ", ".join(sorted(label.keys()))
+                raise KeyError(f"action_cond_key={action_key!r} not found in annotation. Available keys: {available}")
+            action = np.array(label[action_key])[state_id]
+
+        if action.ndim != 2 or action.shape[-1] != self.action_dim:
+            raise ValueError(
+                f"Expected action condition shape (T, {self.action_dim}) from key {action_key!r}, got {action.shape}"
+            )
+        return action
+
     def __getitem__(self, index):
 
         # first sample the dataset id, than sample the data from the dataset
@@ -191,10 +225,9 @@ class Dataset_mix(Dataset):
             latents.append(latent_cam)
         data['latent'] = torch.cat(latents, dim=2).float()
 
-        # prepare action cond data
-        cartesian_pose = np.array(label['observation.state.cartesian_position'])[state_id]
-        gripper_pose = np.array(label['observation.state.gripper_position'])[state_id][..., np.newaxis]
-        action = np.concatenate((cartesian_pose, gripper_pose), axis=-1)
+        # prepare action cond data. Converted LIBERO datasets store OpenVLA EEF_POS
+        # deltas under "actions"; legacy datasets fall back to absolute EEF pose.
+        action = self._get_action_condition(label, state_id)
         action = self.normalize_bound(action, state_p01, state_p99)
         data['action'] = torch.tensor(action).float()
 

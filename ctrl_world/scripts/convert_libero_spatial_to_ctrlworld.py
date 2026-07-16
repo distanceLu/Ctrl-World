@@ -75,6 +75,14 @@ def _gripper_to_scalar(gripper_states: np.ndarray) -> np.ndarray:
     raise ValueError(f"Unsupported gripper_states shape: {gripper_states.shape}")
 
 
+def _policy_eef_pos_action(actions: np.ndarray) -> np.ndarray:
+    """OpenVLA EEF_POS action: delta xyz/rpy in columns 0:6, absolute gripper in column 6."""
+    actions = np.asarray(actions, dtype=np.float64)
+    if actions.ndim != 2 or actions.shape[1] < 7:
+        raise ValueError(f"Expected policy actions with shape (T, >=7), got {actions.shape}")
+    return actions[:, :7]
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Convert libero_spatial HDF5 to Ctrl-World format")
     parser.add_argument("--src-root", type=str, required=True, default="/cpfs01/jinshiji_workspace/dataset/libero_spatial", help="Path to libero_spatial root")
@@ -108,6 +116,18 @@ def main() -> int:
         action="store_true",
         help="Resume conversion by reusing existing episode outputs",
     )
+    parser.add_argument(
+        "--action-cond-source",
+        type=str,
+        choices=["policy_action", "eef_pose"],
+        default="policy_action",
+        help=(
+            "Which 7D signal is used for WM action conditioning and stat.json. "
+            "policy_action uses LIBERO demo/actions as OpenVLA EEF_POS "
+            "(0:6 delta xyz/rpy, 6 absolute gripper). eef_pose keeps the legacy "
+            "absolute end-effector pose + gripper condition."
+        ),
+    )
     args = parser.parse_args()
 
     src_root = Path(args.src_root)
@@ -130,6 +150,7 @@ def main() -> int:
         raise ValueError("No .hdf5 files found under src_root")
     print(f"[info] total task files: {len(task_files)}")
     print(f"[info] val_ratio: {args.val_ratio} (last {args.val_ratio*100:.0f}% demos per task -> val)")
+    print(f"[info] action_cond_source: {args.action_cond_source}")
     if args.resume:
         print("[info] resume mode enabled: existing episodes will be skipped")
 
@@ -199,9 +220,12 @@ def main() -> int:
                         for frame_id in range(0, video_length, args.sample_stride):
                             target_samples.append({"episode_id": episode_id, "frame_ids": [int(frame_id)]})
                         if split == "train":
-                            action7 = np.array(ann_existing["states"], dtype=np.float64)
+                            if args.action_cond_source == "policy_action":
+                                action7 = np.array(ann_existing["actions"], dtype=np.float64)
+                            else:
+                                action7 = np.array(ann_existing["states"], dtype=np.float64)
                             if action7.ndim != 2 or action7.shape[1] != 7:
-                                raise ValueError(f"invalid states shape in {ann_path}: {action7.shape}")
+                                raise ValueError(f"invalid action shape in {ann_path}: {action7.shape}")
                             train_actions_all.append(action7)
                             stats["train_episodes"] += 1
                         else:
@@ -229,8 +253,9 @@ def main() -> int:
 
                     cartesian = np.concatenate([ee_pos, ee_ori], axis=-1).astype(np.float64)
                     gripper_scalar = _gripper_to_scalar(gripper_states)
-                    # action used by Dataset_mix normalization: concat(cartesian(6), gripper(1))
-                    action7 = np.concatenate([cartesian, gripper_scalar[:, None]], axis=-1)
+                    eef_pose7 = np.concatenate([cartesian, gripper_scalar[:, None]], axis=-1)
+                    policy_action7 = _policy_eef_pos_action(actions)
+                    action7 = policy_action7 if args.action_cond_source == "policy_action" else eef_pose7
 
                     latent0 = _encode_rgb_to_latent(
                         rgb0, vae=vae, target_size=(args.height, args.width), batch_size=args.batch_size, device=device
@@ -270,7 +295,13 @@ def main() -> int:
                             {"latent_video_path": f"latent_videos/{split}/{episode_str}/0.pt"},
                             {"latent_video_path": f"latent_videos/{split}/{episode_str}/1.pt"},
                         ],
-                        "states": action7.tolist(),
+                        "states": eef_pose7.tolist(),
+                        "actions": policy_action7.tolist(),
+                        "action_format": {
+                            "actions": "EEF_POS: columns 0-5 are delta xyz/rpy, column 6 is absolute gripper",
+                            "states": "absolute end-effector xyz/rpy plus gripper",
+                            "wm_action_condition": args.action_cond_source,
+                        },
                         "observation.state.cartesian_position": cartesian.tolist(),
                         "observation.state.joint_position": joint_states.tolist(),
                         "observation.state.gripper_position": gripper_scalar.tolist(),
@@ -315,12 +346,28 @@ def main() -> int:
 
     (meta_dir / "train_sample.json").write_text(json.dumps(train_samples, ensure_ascii=False, indent=2), encoding="utf-8")
     (meta_dir / "val_sample.json").write_text(json.dumps(val_samples, ensure_ascii=False, indent=2), encoding="utf-8")
-    (meta_dir / "stat.json").write_text(json.dumps({"state_01": state_01, "state_99": state_99}, ensure_ascii=False), encoding="utf-8")
+    (meta_dir / "stat.json").write_text(
+        json.dumps(
+            {
+                "state_01": state_01,
+                "state_99": state_99,
+                "action_cond_source": args.action_cond_source,
+                "action_cond_key": "actions" if args.action_cond_source == "policy_action" else "eef_pose",
+                "action_format": "EEF_POS delta xyz/rpy + absolute gripper"
+                if args.action_cond_source == "policy_action"
+                else "absolute eef xyz/rpy + gripper",
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
 
     summary = {
         **stats,
         "dataset_dir": str(dataset_dir.resolve()),
         "meta_dir": str(meta_dir.resolve()),
+        "action_cond_source": args.action_cond_source,
+        "action_cond_key": "actions" if args.action_cond_source == "policy_action" else "eef_pose",
         "sample_stride": args.sample_stride,
         "num_cams": 2,
         "down_sample_hint": args.down_sample_hint,

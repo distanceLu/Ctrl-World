@@ -595,6 +595,16 @@ if __name__ == "__main__":
     parser.add_argument('--num_cams', type=int, default=None)
     parser.add_argument('--num_workers', type=int, default=None)
     parser.add_argument('--max_bad_sample_retries', type=int, default=None)
+    parser.add_argument(
+        '--action_cond_key',
+        type=str,
+        default=None,
+        help=(
+            'Action condition field in annotation. "auto" uses actions when present '
+            'and falls back to legacy absolute EEF pose; use "actions" to require '
+            'OpenVLA EEF_POS delta action.'
+        ),
+    )
     parser.add_argument('--vae_encode_batch_size', type=int, default=None)
     parser.add_argument('--down_sample', type=int, default=None)
     parser.add_argument('--train_batch_size', type=int, default=None)
