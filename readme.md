@@ -157,13 +157,13 @@ CUDA_VISIBLE_DEVICES=7 python scripts/convert_libero_spatial_to_ctrlworld.py \
 **阶段一**：适配 LIBERO 机体与环境
 
 ```bash
-CUDA_VISIBLE_DEVICES=4,5,6,7 WANDB_MODE=offline accelerate launch --main_process_port 0 \
+CUDA_VISIBLE_DEVICES=4,5,6,7 WANDB_MODE=offline accelerate launch --main_process_port 29500 \
   scripts/train_wm.py \
-  --dataset_root_path dataset_example --dataset_meta_info_path dataset_meta_info \
-  --dataset_names libero_spatial2 --dataset_cfgs libero_spatial2 \
+  --dataset_root_path /mnt/data/lcx3/dataset/dataset_example_libero --dataset_meta_info_path /mnt/data/lcx3/dataset/dateset_meta_info \
+  --dataset_names spatial --dataset_cfgs spatial \
   --num_cams 2 --down_sample 1 \
-  --svd_model_path ${SVD路径} --clip_model_path ${CLIP路径} \
-  --ckpt_path ${Ctrl-World权重路径} \
+  --svd_model_path /mnt/data/lcx3/checkpoint/ctrl_world/svd/svd_model/ --clip_model_path /mnt/data/lcx3/checkpoint/ctrl_world/clip/clip_model \
+  --ckpt_path /mnt/data/lcx3/checkpoint/ctrl_world/pretrain_model/pretrained_model_wm.pt \
   --train_batch_size 1 --gradient_accumulation_steps 4 \
   --tag libero2
 ```
@@ -176,8 +176,8 @@ CUDA_VISIBLE_DEVICES=4,5,6,7 WANDB_MODE=offline accelerate launch --main_process
   --dataset_root_path dataset_example/libero --dataset_meta_info_path dataset_meta_info \
   --dataset_names object --dataset_cfgs object \
   --num_cams 2 --down_sample 1 \
-  --svd_model_path ${SVD路径} --clip_model_path ${CLIP路径} \
-  --ckpt_path ${阶段一权重路径} \
+  --svd_model_path /mnt/data/lcx3/checkpoint/ctrl_world/svd/svd_model --clip_model_path /mnt/data/lcx3/checkpoint/ctrl_world/clip/clip_model \
+  --ckpt_path /mnt/data/lcx3/checkpoint/ctrl_world/pretrain_model/pretrained_model_wm.pt \
   --train_batch_size 4 --gradient_accumulation_steps 1 \
   --tag libero_object \
   --checkpointing_steps 20000 --max_train_steps 100000 --validation_steps 1000
