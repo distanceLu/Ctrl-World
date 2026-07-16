@@ -123,6 +123,37 @@ def _overlay_row_labels(video, top_label, bottom_label):
     return labeled
 
 
+def _legacy_eef_pose_action(anno):
+    cartesian = np.array(anno["observation.state.cartesian_position"])
+    gripper = np.array(anno.get("observation.state.gripper_position", np.zeros(cartesian.shape[0])))
+    if gripper.ndim == 1:
+        gripper = gripper[:, None]
+    return np.concatenate([cartesian, gripper[:, :1]], axis=-1)
+
+
+def _annotation_action_condition(anno, action_cond_key="auto"):
+    action_key = str(action_cond_key or "auto")
+    if action_key == "auto":
+        if "actions" in anno:
+            action_key = "actions"
+        elif "policy_action" in anno:
+            action_key = "policy_action"
+        else:
+            action_key = "eef_pose"
+
+    if action_key in {"eef_pose", "cartesian_pose", "legacy_eef_pose"}:
+        action = _legacy_eef_pose_action(anno)
+    else:
+        if action_key not in anno:
+            available = ", ".join(sorted(anno.keys()))
+            raise KeyError(f"action_cond_key={action_key!r} not found in annotation. Available keys: {available}")
+        action = np.array(anno[action_key])
+
+    if action.ndim != 2 or action.shape[-1] != 7:
+        raise ValueError(f"Expected 7D action condition from key {action_key!r}, got {action.shape}")
+    return action
+
+
 def _resolve_replay_defaults(args):
     if args.task_type != "replay":
         return args
@@ -372,14 +403,7 @@ class agent():
 
         # get action and joint pos
         instruction = anno['texts'][0]
-        if "states" in anno:
-            car_action = np.array(anno["states"])
-        else:
-            cartesian = np.array(anno["observation.state.cartesian_position"])
-            gripper = np.array(anno.get("observation.state.gripper_position", np.zeros(cartesian.shape[0])))
-            if gripper.ndim == 1:
-                gripper = gripper[:, None]
-            car_action = np.concatenate([cartesian, gripper[:, :1]], axis=-1)
+        car_action = _annotation_action_condition(anno, getattr(args, "action_cond_key", "auto"))
         car_action = car_action[frames_ids]
         if "joints" in anno:
             joint_pos = np.array(anno["joints"])
@@ -552,6 +576,12 @@ if __name__ == "__main__":
     parser.add_argument('--dataset_type', type=str, default=None)
     parser.add_argument('--rollout_index_jsonl', type=str, default=None)
     parser.add_argument('--data_stat_path', type=str, default=None)
+    parser.add_argument(
+        '--action_cond_key',
+        type=str,
+        default=None,
+        help='Action condition field. "auto" uses actions when present, else legacy EEF pose.',
+    )
     parser.add_argument('--num_cams', type=int, default=None)
     parser.add_argument('--height', type=int, default=None)
     parser.add_argument('--width', type=int, default=None)

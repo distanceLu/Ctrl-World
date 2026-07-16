@@ -23,6 +23,7 @@ class wm_args:
     prob=[1.0]
     annotation_name='annotation' #'annotation_all_skip1'
     num_workers=4
+    action_cond_key = 'auto'
     down_sample=3 # downsample 15hz to 5hz
     skip_step = 1
     
