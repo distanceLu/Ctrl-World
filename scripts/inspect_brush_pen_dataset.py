@@ -25,7 +25,7 @@ def _preview(
     source = annotation["source"]
     session = source_root / source["session"]
     pool_names = source["pool_frame_names"]
-    camera_3d_names = source["camera_3d_frame_names"]
+    paper_names = source["paper_frame_names"]
     count = min(count, len(pool_names))
     indices = np.linspace(0, len(pool_names) - 1, count, dtype=int)
     rows = []
@@ -33,7 +33,7 @@ def _preview(
         images = []
         for directory, names in (
             ("camera_pool", pool_names),
-            ("camera_3d_2d", camera_3d_names),
+            ("camera_paper_aruco", paper_names),
         ):
             with Image.open(session / directory / names[index]) as image:
                 images.append(
@@ -47,8 +47,8 @@ def _preview(
         row.paste(images[0], (0, 24))
         row.paste(images[1], (320, 24))
         draw = ImageDraw.Draw(row)
-        gap_ms = source["camera_3d_gap_us"][index] / 1000.0
-        draw.text((4, 4), f"frame={index} 3d_gap={gap_ms:.1f}ms", fill="white")
+        gap_ms = source["paper_gap_us"][index] / 1000.0
+        draw.text((4, 4), f"frame={index} paper_gap={gap_ms:.1f}ms", fill="white")
         rows.append(row)
     canvas = Image.new("RGB", (640, 216 * len(rows)), "black")
     for row_index, row in enumerate(rows):
@@ -87,9 +87,9 @@ def main() -> int:
 
     actions = np.asarray(annotation["states"], dtype=np.float32)
     source = annotation.get("source", {})
-    gaps_3d = np.asarray(source.get("camera_3d_gap_us", []), dtype=np.float64)
+    paper_gaps = np.asarray(source.get("paper_gap_us", []), dtype=np.float64)
     pose_gaps = np.asarray(source.get("pose_gap_us", []), dtype=np.float64)
-    matched_3d = source.get("camera_3d_frame_names", [])
+    matched_paper = source.get("paper_frame_names", [])
     report = {
         "annotation": str(annotation_path),
         "video_length": int(annotation["video_length"]),
@@ -103,16 +103,20 @@ def main() -> int:
         "action_shape": list(actions.shape),
         "action_min": actions.min(axis=0).tolist(),
         "action_max": actions.max(axis=0).tolist(),
-        "unique_3d_frames": len(set(matched_3d)),
-        "repeated_3d_ratio": (
-            float(1.0 - len(set(matched_3d)) / len(matched_3d))
-            if matched_3d
+        "unique_paper_frames": len(set(matched_paper)),
+        "repeated_paper_ratio": (
+            float(1.0 - len(set(matched_paper)) / len(matched_paper))
+            if matched_paper
             else None
         ),
-        "p95_3d_gap_ms": (
-            float(np.percentile(gaps_3d, 95) / 1000.0) if gaps_3d.size else None
+        "p95_paper_gap_ms": (
+            float(np.percentile(paper_gaps, 95) / 1000.0)
+            if paper_gaps.size
+            else None
         ),
-        "max_3d_gap_ms": float(gaps_3d.max() / 1000.0) if gaps_3d.size else None,
+        "max_paper_gap_ms": (
+            float(paper_gaps.max() / 1000.0) if paper_gaps.size else None
+        ),
         "max_pose_gap_ms": (
             float(pose_gaps.max() / 1000.0) if pose_gaps.size else None
         ),

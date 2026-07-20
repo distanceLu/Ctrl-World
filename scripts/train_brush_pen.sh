@@ -3,18 +3,20 @@ set -euo pipefail
 
 PROJECT_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 CONDA_ENV="${CONDA_ENV:-/mnt/data/lcx/envs/lcx-ctrl-world}"
-DATA_ROOT="${DATA_ROOT:-/mnt/data/lcx/data/brush/ctrl_world}"
-DATASET_ROOT="${DATASET_ROOT:-${DATA_ROOT}/dataset}"
-META_ROOT="${META_ROOT:-${DATA_ROOT}/meta}"
+DATASET_ROOT="${DATASET_ROOT:-/mnt/data/lcx/data/brush/ctrlworld_dataset}"
+META_ROOT="${META_ROOT:-/mnt/data/lcx/data/brush/ctrlworld_meta}"
 DATASET_NAME="${DATASET_NAME:-brush_pen}"
 
 SVD_MODEL_PATH="${SVD_MODEL_PATH:-/mnt/data/lcx/models/stabilityai/stable-video-diffusion-img2vid}"
 CLIP_MODEL_PATH="${CLIP_MODEL_PATH:-/mnt/data/lcx/models/openai/clip-vit-base-patch32}"
-CKPT_PATH="${CKPT_PATH:-/mnt/data/lcx/Ctrl-World/model_ckpt/brush_pen/2026-07-15T20-21-12_brush_pen/checkpoint-20000.pt}"
-CUDA_VISIBLE_DEVICES="${CUDA_VISIBLE_DEVICES:-5}"
+# The camera pair changed to camera_pool + camera_paper_aruco, so train from
+# scratch by default instead of loading a checkpoint trained on the old views.
+CKPT_PATH="${CKPT_PATH:-none}"
+CUDA_VISIBLE_DEVICES="${CUDA_VISIBLE_DEVICES:-0,1,2,3}"
 TRAIN_BATCH_SIZE="${TRAIN_BATCH_SIZE:-1}"
 GRADIENT_ACCUMULATION_STEPS="${GRADIENT_ACCUMULATION_STEPS:-1}"
 NUM_WORKERS="${NUM_WORKERS:-4}"
+NUM_CAMS="${NUM_CAMS:-2}" # camera_pool, then camera_paper_aruco
 MAX_TRAIN_STEPS="${MAX_TRAIN_STEPS:-20000}"
 VALIDATION_STEPS="${VALIDATION_STEPS:-200}"
 CHECKPOINTING_STEPS="${CHECKPOINTING_STEPS:-10000}"
@@ -50,7 +52,7 @@ CUDA_VISIBLE_DEVICES="${CUDA_VISIBLE_DEVICES}" accelerate launch \
   --svd_model_path "${SVD_MODEL_PATH}" \
   --clip_model_path "${CLIP_MODEL_PATH}" \
   --ckpt_path "${CKPT_PATH}" \
-  --num_cams 2 \
+  --num_cams "${NUM_CAMS}" \
   --num_history 6 \
   --num_frames 5 \
   --action_dim 7 \

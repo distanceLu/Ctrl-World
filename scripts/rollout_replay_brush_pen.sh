@@ -4,14 +4,14 @@ set -euo pipefail
 PROJECT_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
 CONDA_ENV="${CONDA_ENV:-/mnt/data/lcx/envs/lcx-ctrl-world}"
-CKPT_PATH="${CKPT_PATH:-/mnt/data/lcx/Ctrl-World/model_ckpt/brush_pen/2026-07-15T20-21-12_brush_pen/checkpoint-20000.pt}"
+CKPT_PATH="${CKPT_PATH:-/mnt/data/lcx/Ctrl-World/model_ckpt/brush_pen/2026-07-16T10-46-03_brush_pen/checkpoint-10000.pt}"
 SVD_MODEL_PATH="${SVD_MODEL_PATH:-/mnt/data/lcx/models/stabilityai/stable-video-diffusion-img2vid}"
 CLIP_MODEL_PATH="${CLIP_MODEL_PATH:-/mnt/data/lcx/models/openai/clip-vit-base-patch32}"
 DATASET_ROOT_PATH="${DATASET_ROOT_PATH:-/mnt/data/lcx/data/brush/ctrl_world/dataset}"
 DATASET_META_INFO_PATH="${DATASET_META_INFO_PATH:-/mnt/data/lcx/data/brush/ctrl_world/meta}"
 SAVE_DIR="${SAVE_DIR:-/mnt/data/lcx/Ctrl-World/synthetic_traj/brush_pen}"
 
-CUDA_VISIBLE_DEVICES="${CUDA_VISIBLE_DEVICES:-5}"
+CUDA_VISIBLE_DEVICES="${CUDA_VISIBLE_DEVICES:-0}"
 DATASET_NAMES="${DATASET_NAMES:-brush_pen}"
 DATASET_CFGS="${DATASET_CFGS:-brush_pen}"
 VAL_IDS="${VAL_IDS:-4,5,6,11}"

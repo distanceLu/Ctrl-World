@@ -2,8 +2,21 @@
 """Convert timestamped Brush Pen sessions to Ctrl-World latent format.
 
 The full-rate ``camera_pool`` stream defines the output timeline. Each pool
-frame is paired with the nearest 3D frame and TCP pose. Camera views are VAE
-encoded independently; repeated 3D matches reuse the same latent.
+frame is paired with the nearest ``camera_paper_aruco`` frame and TCP pose.
+Camera views are VAE encoded independently; repeated paper-camera matches
+reuse the same latent.
+
+Execution example:
+
+CUDA_VISIBLE_DEVICES=0 python scripts/convert_brush_pen_to_ctrlworld.py \
+  --src-root /mnt/data/lcx/data/brush/data_collect \
+  --dataset-root /mnt/data/lcx/data/brush/ctrlworld_dataset \
+  --meta-root /mnt/data/lcx/data/brush/ctrlworld_meta \
+  --dataset-name brush_pen \
+  --svd-model-path /mnt/data/lcx/models/stabilityai/stable-video-diffusion-img2vid \
+  --batch-size 32 \
+  --resume
+
 """
 
 from __future__ import annotations
@@ -100,7 +113,7 @@ def _discover_sessions(src_root: Path) -> list[Path]:
         session = meta_path.parent
         if (
             (session / "camera_pool").is_dir()
-            and (session / "camera_3d_2d").is_dir()
+            and (session / "camera_paper_aruco").is_dir()
             and (session / "robot_state" / "tool_pose.csv").is_file()
         ):
             sessions.append(session)
@@ -182,7 +195,17 @@ def main() -> int:
     parser.add_argument("--val-session-count", type=int, default=4)
     parser.add_argument("--val-ratio", type=float, default=0.167)
     parser.add_argument("--split-seed", type=int, default=2026)
-    parser.add_argument("--warn-3d-gap-ms", type=float, default=300.0)
+    parser.add_argument(
+        "--warn-paper-gap-ms",
+        "--warn-3d-gap-ms",
+        dest="warn_paper_gap_ms",
+        type=float,
+        default=300.0,
+        help=(
+            "Warn when the nearest paper-camera frame is farther away than "
+            "this many milliseconds. --warn-3d-gap-ms is retained as an alias."
+        ),
+    )
     parser.add_argument("--max-sessions", type=int, default=0)
     parser.add_argument("--resume", action="store_true")
     args = parser.parse_args()
@@ -221,7 +244,7 @@ def main() -> int:
     val_samples: list[dict] = []
     train_actions: list[np.ndarray] = []
     session_summaries: list[dict] = []
-    warn_gap_units = args.warn_3d_gap_ms * TIMESTAMP_UNITS_PER_SECOND / 1000.0
+    warn_gap_units = args.warn_paper_gap_ms * TIMESTAMP_UNITS_PER_SECOND / 1000.0
 
     for episode_id, session in enumerate(sessions):
         split = "val" if session in val_sessions else "train"
@@ -229,51 +252,65 @@ def main() -> int:
         ann_path = dataset_dir / "annotation" / split / f"{episode_name}.json"
         latent_dir = dataset_dir / "latent_videos" / split / episode_name
         pool_latent_path = latent_dir / "0.pt"
-        camera_3d_latent_path = latent_dir / "1.pt"
+        paper_latent_path = latent_dir / "1.pt"
 
         pool_ts, pool_paths = _list_timestamped_images(session / "camera_pool")
-        camera_3d_ts, camera_3d_paths = _list_timestamped_images(
-            session / "camera_3d_2d"
+        paper_ts, paper_paths = _list_timestamped_images(
+            session / "camera_paper_aruco"
         )
         pose_ts, poses, bad_pose_rows = _load_pose_csv(
             session / "robot_state" / "tool_pose.csv"
         )
-        camera_3d_idx = _nearest_indices(camera_3d_ts, pool_ts)
+        paper_idx = _nearest_indices(paper_ts, pool_ts)
         pose_idx = _nearest_indices(pose_ts, pool_ts)
-        camera_3d_gap = np.abs(pool_ts - camera_3d_ts[camera_3d_idx])
+        paper_gap = np.abs(pool_ts - paper_ts[paper_idx])
         pose_gap = np.abs(pool_ts - pose_ts[pose_idx])
         action7 = np.concatenate(
             [poses[pose_idx], np.zeros((len(pool_ts), 1), dtype=np.float32)], axis=1
         )
 
-        if args.resume and ann_path.exists() and pool_latent_path.exists() and camera_3d_latent_path.exists():
+        resume_compatible = False
+        if (
+            args.resume
+            and ann_path.exists()
+            and pool_latent_path.exists()
+            and paper_latent_path.exists()
+        ):
+            previous_ann = json.loads(ann_path.read_text(encoding="utf-8"))
+            resume_compatible = previous_ann.get("source", {}).get(
+                "camera_order"
+            ) == ["camera_pool", "camera_paper_aruco"]
+            if not resume_compatible:
+                print(f"[resume] Camera order changed; re-encoding {session}")
+
+        if resume_compatible:
             pool_latent = torch.load(pool_latent_path, map_location="cpu")
-            camera_3d_latent = torch.load(camera_3d_latent_path, map_location="cpu")
-            if len(pool_latent) != len(pool_ts) or len(camera_3d_latent) != len(pool_ts):
+            paper_latent = torch.load(paper_latent_path, map_location="cpu")
+            if len(pool_latent) != len(pool_ts) or len(paper_latent) != len(pool_ts):
                 raise RuntimeError(f"Resume length mismatch for {session}")
         else:
             pool_latent = _encode_paths(
                 pool_paths, vae, args.height, args.width, args.batch_size, device
             )
-            unique_3d_idx, inverse_3d_idx = np.unique(
-                camera_3d_idx, return_inverse=True
+            unique_paper_idx, inverse_paper_idx = np.unique(
+                paper_idx, return_inverse=True
             )
-            unique_3d_latent = _encode_paths(
-                [camera_3d_paths[int(index)] for index in unique_3d_idx],
+            unique_paper_latent = _encode_paths(
+                [paper_paths[int(index)] for index in unique_paper_idx],
                 vae,
                 args.height,
                 args.width,
                 args.batch_size,
                 device,
             )
-            camera_3d_latent = unique_3d_latent[
-                torch.from_numpy(inverse_3d_idx).long()
+            paper_latent = unique_paper_latent[
+                torch.from_numpy(inverse_paper_idx).long()
             ]
             latent_dir.mkdir(parents=True, exist_ok=True)
             torch.save(pool_latent, pool_latent_path)
-            torch.save(camera_3d_latent, camera_3d_latent_path)
+            torch.save(paper_latent, paper_latent_path)
 
-        if pool_latent.shape[0] != len(pool_ts) or camera_3d_latent.shape[0] != len(pool_ts):
+        if pool_latent.shape[0] != len(pool_ts) or paper_latent.shape[0] != len(pool_ts):
             raise RuntimeError(f"Latent alignment failed for {session}")
 
         rel_session = str(session.relative_to(src_root))
@@ -294,13 +331,13 @@ def main() -> int:
             "observation.state.gripper_position": action7[:, 6].tolist(),
             "source": {
                 "session": rel_session,
-                "camera_order": ["camera_pool", "camera_3d_2d"],
+                "camera_order": ["camera_pool", "camera_paper_aruco"],
                 "pool_frame_names": [path.name for path in pool_paths],
-                "camera_3d_frame_names": [
-                    camera_3d_paths[int(index)].name for index in camera_3d_idx
+                "paper_frame_names": [
+                    paper_paths[int(index)].name for index in paper_idx
                 ],
                 "pool_timestamps": pool_ts.tolist(),
-                "camera_3d_gap_us": camera_3d_gap.tolist(),
+                "paper_gap_us": paper_gap.tolist(),
                 "pose_gap_us": pose_gap.tolist(),
             },
         }
@@ -316,27 +353,27 @@ def main() -> int:
         if split == "train":
             train_actions.append(action7)
 
-        over_gap = int(np.count_nonzero(camera_3d_gap > warn_gap_units))
+        over_gap = int(np.count_nonzero(paper_gap > warn_gap_units))
         summary = {
             "episode_id": episode_id,
             "session": rel_session,
             "split": split,
             "num_pool_frames": len(pool_ts),
-            "num_3d_frames": len(camera_3d_ts),
-            "num_unique_3d_matches": int(np.unique(camera_3d_idx).size),
-            "repeated_3d_ratio": float(1.0 - np.unique(camera_3d_idx).size / len(pool_ts)),
+            "num_paper_frames": len(paper_ts),
+            "num_unique_paper_matches": int(np.unique(paper_idx).size),
+            "repeated_paper_ratio": float(1.0 - np.unique(paper_idx).size / len(pool_ts)),
             "pool_fps": _estimate_fps(pool_ts),
-            "max_3d_gap_ms": float(camera_3d_gap.max() / 1000.0),
-            "p95_3d_gap_ms": float(np.percentile(camera_3d_gap, 95) / 1000.0),
-            "num_3d_gap_warnings": over_gap,
+            "max_paper_gap_ms": float(paper_gap.max() / 1000.0),
+            "p95_paper_gap_ms": float(np.percentile(paper_gap, 95) / 1000.0),
+            "num_paper_gap_warnings": over_gap,
             "max_pose_gap_ms": float(pose_gap.max() / 1000.0),
             "bad_pose_rows": bad_pose_rows,
         }
         session_summaries.append(summary)
         print(
-            f"[{split}] {rel_session}: pool={len(pool_ts)}, 3d={len(camera_3d_ts)}, "
-            f"fps={summary['pool_fps']:.2f}, repeated_3d={summary['repeated_3d_ratio']:.1%}, "
-            f"3d_gap>={args.warn_3d_gap_ms:g}ms: {over_gap}"
+            f"[{split}] {rel_session}: pool={len(pool_ts)}, paper={len(paper_ts)}, "
+            f"fps={summary['pool_fps']:.2f}, repeated_paper={summary['repeated_paper_ratio']:.1%}, "
+            f"paper_gap>={args.warn_paper_gap_ms:g}ms: {over_gap}"
         )
 
     (meta_dir / "train_sample.json").write_text(
@@ -359,13 +396,13 @@ def main() -> int:
         "num_train_samples": len(train_samples),
         "num_val_samples": len(val_samples),
         "num_cams": 2,
-        "camera_order": ["camera_pool", "camera_3d_2d"],
+        "camera_order": ["camera_pool", "camera_paper_aruco"],
         "action_dim": 7,
         "down_sample": 1,
         "height": args.height,
         "width": args.width,
         "sample_stride": args.sample_stride,
-        "warn_3d_gap_ms": args.warn_3d_gap_ms,
+        "warn_paper_gap_ms": args.warn_paper_gap_ms,
         "recommended_fps": float(np.median(pool_fps_values)),
         "sessions": session_summaries,
     }
