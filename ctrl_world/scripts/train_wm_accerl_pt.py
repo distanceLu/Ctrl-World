@@ -3,7 +3,7 @@ from __future__ import annotations
 
 '''
 example(从libero state 开始训练 重新训练action encoder)
-CUDA_VISIBLE_DEVICES=4,5,6,7 accelerate launch --num_processes 4 scripts/train_wm_accerl_pt.py --accerl_dataset_dir /mnt/data/lcx3/AcceRL/tests_dsj/dataset --svd_model_path /mnt/data/lcx3/checkpoint/ctrl_world/svd/svd_model --clip_model_path /mnt/data/lcx3/checkpoint/ctrl_world/clip/clip_model --ckpt_path /mnt/data/lcx3/Ctrl-World/model_ckpt/libero_spatial/2026-07-03T16-55-44_libero_spatial/checkpoint-100000.pt --drop_action_encoder --condition_mode action --num_cams 2 --num_history 6 --num_frames 5 --height 192 --width 320 --train_batch_size 2 --learning_rate 1e-6 --max_train_steps 10000 --checkpointing_steps 2000 --validation_steps 1000 --tag delta_action_retrain_encoder
+CUDA_VISIBLE_DEVICES=4,5,6,7 accelerate launch --num_processes 4 scripts/train_wm_accerl_pt.py --accerl_dataset_dir /mnt/data/lcx3/AcceRL/tests_dsj/dataset_episode --svd_model_path /mnt/data/lcx3/checkpoint/ctrl_world/svd/svd_model --clip_model_path /mnt/data/lcx3/checkpoint/ctrl_world/clip/clip_model --ckpt_path /mnt/data/lcx3/Ctrl-World/model_ckpt/libero_spatial/2026-07-03T16-55-44_libero_spatial/checkpoint-100000.pt --drop_action_encoder --condition_mode action --num_cams 2 --num_history 6 --num_frames 5 --height 192 --width 320 --skip_choices 1 --skip_his_multiplier 1 --skip_his_zero_prob 0 --train_batch_size 2 --learning_rate 1e-6 --max_train_steps 10000 --checkpointing_steps 2000 --validation_steps 1000 --tag delta_action_retrain_encoder
 '''
 """
 Train Ctrl-World directly from AcceRL LIBERO rollout .pt episodes.
@@ -26,6 +26,7 @@ import os
 import random
 import re
 import time
+from collections import OrderedDict
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
@@ -50,13 +51,16 @@ from ctrl_world.scripts.train_wm import (
 )
 
 
-BASE_REQUIRED_KEYS = ("video", "wrist_video", "actions_continuous", "mask", "instruction")
+BASE_REQUIRED_KEYS = ("video", "actions_continuous", "mask", "instruction")
 
 
-def _required_keys(condition_mode: str) -> Tuple[str, ...]:
+def _required_keys(condition_mode: str, num_cams: int) -> Tuple[str, ...]:
+    keys = BASE_REQUIRED_KEYS
+    if num_cams == 2:
+        keys += ("wrist_video",)
     if condition_mode in {"proprio", "action_proprio"}:
-        return BASE_REQUIRED_KEYS + ("proprio",)
-    return BASE_REQUIRED_KEYS
+        keys += ("proprio",)
+    return keys
 
 
 def _none_if_requested(value: Optional[str]) -> Optional[str]:
@@ -67,21 +71,22 @@ def _none_if_requested(value: Optional[str]) -> Optional[str]:
 
 def _load_metadata_entries(dataset_dir: Path) -> List[Dict[str, Any]]:
     metadata_path = dataset_dir / "metadata.json"
-    if metadata_path.exists():
-        with metadata_path.open("r", encoding="utf-8") as f:
-            payload = json.load(f)
-        entries = payload["metadata"] if isinstance(payload, dict) and "metadata" in payload else payload
-        if not isinstance(entries, list):
-            raise ValueError(f"Unsupported metadata format: {metadata_path}")
-        resolved = []
-        for entry in entries:
-            path = Path(entry["path"])
-            if not path.is_absolute():
-                path = dataset_dir / path
-            resolved.append({**entry, "path": str(path)})
-        return resolved
-
-    return [{"path": str(p)} for p in sorted(dataset_dir.glob("*.pt"))]
+    if not metadata_path.exists():
+        raise FileNotFoundError(
+            f"{metadata_path} is required because each training anchor needs frame_ids metadata."
+        )
+    with metadata_path.open("r", encoding="utf-8") as f:
+        payload = json.load(f)
+    entries = payload["metadata"] if isinstance(payload, dict) and "metadata" in payload else payload
+    if not isinstance(entries, list):
+        raise ValueError(f"Unsupported metadata format: {metadata_path}")
+    resolved = []
+    for entry in entries:
+        path = Path(entry["path"])
+        if not path.is_absolute():
+            path = dataset_dir / path
+        resolved.append({**entry, "path": str(path)})
+    return resolved
 
 
 def _episode_key(entry: Dict[str, Any]) -> str:
@@ -147,6 +152,30 @@ def _normalize_bound(
     return np.clip(normalized, -1.0, 1.0)
 
 
+class AcceRLCtrlWorld(CrtlWorld):
+    """Encode each camera independently before stacking latent views."""
+
+    def encode_pixels_to_latents(self, pixels: torch.Tensor) -> torch.Tensor:
+        if pixels.ndim == 5:
+            return super().encode_pixels_to_latents(pixels)
+        if pixels.ndim != 6:
+            raise ValueError(
+                "Expected pixels shaped [B,F,C,H,W] or [B,F,M,C,H,W], "
+                f"got {tuple(pixels.shape)}"
+            )
+
+        batch_size, num_frames, num_cams, channels, height, width = pixels.shape
+        flat_views = pixels.reshape(batch_size * num_frames * num_cams, 1, channels, height, width)
+        flat_latents = super().encode_pixels_to_latents(flat_views)[:, 0]
+        view_latents = flat_latents.reshape(
+            batch_size,
+            num_frames,
+            num_cams,
+            *flat_latents.shape[1:],
+        )
+        return einops.rearrange(view_latents, "b f m c h w -> b f c (m h) w")
+
+
 class AcceRLWindowDataset(torch.utils.data.Dataset):
     def __init__(
         self,
@@ -167,9 +196,25 @@ class AcceRLWindowDataset(torch.utils.data.Dataset):
         self.skip_choices = tuple(int(x) for x in args.skip_choices)
         self.skip_his_multiplier = int(args.skip_his_multiplier)
         self.skip_his_zero_prob = float(args.skip_his_zero_prob)
+        self.episode_cache_size = max(0, int(getattr(args, "episode_cache_size", 2)))
+        self._episode_cache: OrderedDict[str, Dict[str, Any]] = OrderedDict()
 
         if self.num_cams not in {1, 2}:
             raise ValueError("AcceRL rollout samples currently provide 1 or 2 RGB views; set --num_cams 1 or 2.")
+        if int(getattr(args, "down_sample", 1)) != 1:
+            raise ValueError("AcceRL episode video/actions are synchronized; --down_sample must be 1.")
+        if self.condition_mode in {"action", "action_proprio"}:
+            delta_sampling_is_aligned = (
+                set(self.skip_choices) == {1}
+                and self.skip_his_multiplier == 1
+                and self.skip_his_zero_prob == 0.0
+            )
+            if not delta_sampling_is_aligned:
+                raise ValueError(
+                    "Single-step delta actions require frame-aligned sampling: use "
+                    "--skip_choices 1 --skip_his_multiplier 1 --skip_his_zero_prob 0. "
+                    "For larger skips, interval actions must be composed first."
+                )
 
         self.entries = self._filter_entries(entries)
         if not self.entries:
@@ -197,10 +242,27 @@ class AcceRLWindowDataset(torch.utils.data.Dataset):
         return filtered
 
     def _load_sample(self, path: str) -> Dict[str, Any]:
+        if path in self._episode_cache:
+            sample = self._episode_cache.pop(path)
+            self._episode_cache[path] = sample
+            return sample
+
         sample = torch.load(path, map_location="cpu", weights_only=False)
-        missing = [k for k in _required_keys(self.condition_mode) if k not in sample]
+        missing = [k for k in _required_keys(self.condition_mode, self.num_cams) if k not in sample]
         if missing:
             raise KeyError(f"{path} is not a new AcceRL Ctrl-World sample; missing keys: {missing}")
+        mask_len = int(np.asarray(sample["mask"]).shape[0])
+        condition_len = int(_condition_from_sample(sample, self.condition_mode).shape[0])
+        view_keys = ["video"] + (["wrist_video"] if self.num_cams == 2 else [])
+        lengths = {"mask": mask_len, "condition": condition_len}
+        lengths.update({key: int(np.asarray(sample[key]).shape[0]) for key in view_keys})
+        if len(set(lengths.values())) != 1:
+            raise ValueError(f"{path} has inconsistent sequence lengths: {lengths}")
+
+        if self.episode_cache_size > 0:
+            self._episode_cache[path] = sample
+            while len(self._episode_cache) > self.episode_cache_size:
+                self._episode_cache.popitem(last=False)
         return sample
 
     def _compute_norm_stats(self) -> Dict[str, np.ndarray]:
@@ -209,6 +271,9 @@ class AcceRLWindowDataset(torch.utils.data.Dataset):
         for path in tqdm(paths, desc=f"Scanning {self.mode} condition stats"):
             sample = self._load_sample(path)
             valid = _valid_indices(sample["mask"])
+            if self.condition_mode in {"action", "action_proprio"}:
+                # actions_continuous[0] is synthetic padding for the reset frame.
+                valid = valid[valid != 0]
             if valid.size < 1:
                 continue
             values.append(_condition_from_sample(sample, self.condition_mode)[valid])
@@ -233,52 +298,47 @@ class AcceRLWindowDataset(torch.utils.data.Dataset):
             "condition_p99": self.norm_stats["p99"].tolist(),
         }
         Path(path).parent.mkdir(parents=True, exist_ok=True)
-        with open(path, "w", encoding="utf-8") as f:
+        tmp_path = f"{path}.tmp-{os.getpid()}"
+        with open(tmp_path, "w", encoding="utf-8") as f:
             json.dump(payload, f, indent=2)
+        os.replace(tmp_path, path)
 
     def __len__(self) -> int:
         return len(self.entries)
 
     def _sample_indices(self, entry: Dict[str, Any], sample: Dict[str, Any], valid: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
-        """Mirror Dataset_mix rgb_id/state_id sampling for one episode.
-
-        Dataset_mix samples:
-          skip = random.randint(1, 2)
-          skip_his = skip * 4, then 15% chance skip_his = 0
-          rgb_id = [frame_now - i*skip_his, ..., frame_now, frame_now + i*skip]
-          rgb_id = clip(rgb_id, 0, frame_len)
-          state_id = rgb_id * down_sample
-        """
+        """Sample frame-aligned image and condition indices."""
         if valid.size < 1:
             raise ValueError("Cannot sample from an empty valid frame set.")
         frame_ids = entry.get("frame_ids")
         if not frame_ids:
             raise KeyError(f"Missing frame_ids in metadata entry for {entry.get('path')}")
 
-        skip = random.choice(self.skip_choices)
+        skip = self.skip_choices[0] if self.mode == "val" else random.choice(self.skip_choices)
         skip_his = int(skip * self.skip_his_multiplier)
-        if random.random() < self.skip_his_zero_prob:
+        if self.mode != "val" and random.random() < self.skip_his_zero_prob:
             skip_his = 0
 
-        down_sample = int(getattr(self.args, "down_sample", 1))
-        if down_sample <= 0:
-            raise ValueError(f"down_sample must be positive, got {down_sample}")
-        video_len = int(valid.size)
         condition_len = int(_condition_from_sample(sample, self.condition_mode).shape[0])
         if condition_len < 1:
             raise ValueError(f"Empty condition sequence in {entry.get('path')}")
-        frame_len = int(np.floor((video_len - 1) / down_sample))
-        frame_now = int(frame_ids[0])
-        rgb_id = []
+        frame_now_abs = int(frame_ids[0])
+        anchor_positions = np.flatnonzero(valid == frame_now_abs)
+        if anchor_positions.size != 1:
+            raise ValueError(
+                f"Anchor frame {frame_now_abs} is not a unique valid frame in {entry.get('path')}"
+            )
+        frame_now = int(anchor_positions[0])
+        rgb_positions = []
         for i in range(int(self.args.num_history), 0, -1):
-            rgb_id.append(int(frame_now - i * skip_his))
-        rgb_id.append(frame_now)
+            rgb_positions.append(int(frame_now - i * skip_his))
+        rgb_positions.append(frame_now)
         for i in range(1, int(self.args.num_frames)):
-            rgb_id.append(int(frame_now + i * skip))
-        rgb_id = np.clip(np.asarray(rgb_id, dtype=np.int64), 0, frame_len)
-        state_id = np.asarray(rgb_id, dtype=np.int64) * down_sample
-        state_id = np.clip(state_id, 0, condition_len - 1)
-        return valid[rgb_id], state_id
+            rgb_positions.append(int(frame_now + i * skip))
+        rgb_positions = np.clip(np.asarray(rgb_positions, dtype=np.int64), 0, valid.size - 1)
+        absolute_ids = valid[rgb_positions]
+        condition_ids = np.clip(absolute_ids, 0, condition_len - 1)
+        return absolute_ids, condition_ids
 
     def _prepare_pixels(self, sample: Dict[str, Any], idx: np.ndarray) -> torch.Tensor:
         videos = [np.asarray(sample["video"])[idx]]
@@ -292,7 +352,7 @@ class AcceRLWindowDataset(torch.utils.data.Dataset):
             if x.shape[-2:] != (self.height, self.width):
                 x = F.interpolate(x, size=(self.height, self.width), mode="bilinear", align_corners=False)
             cams.append(x)
-        return torch.cat(cams, dim=-2)
+        return torch.stack(cams, dim=1)
 
     def __getitem__(self, index: int) -> Dict[str, Any]:
         entry = self.entries[index]
@@ -322,6 +382,7 @@ def _load_checkpoint_flexible(
     model: CrtlWorld,
     ckpt_path: Optional[str],
     drop_action_encoder: bool,
+    allow_partial_checkpoint: bool,
 ) -> None:
     if ckpt_path is None:
         return
@@ -352,20 +413,72 @@ def _load_checkpoint_flexible(
     if unexpected:
         print("Unexpected keys:", list(unexpected)[:12])
 
+    expected_prefixes = ("action_encoder.",) if drop_action_encoder else ()
+    bad_skipped = [key for key in skipped if not key.startswith(expected_prefixes)]
+    bad_missing = [key for key in missing if not key.startswith(expected_prefixes)]
+    if not allow_partial_checkpoint and (bad_skipped or bad_missing or unexpected):
+        raise RuntimeError(
+            "Checkpoint is not fully compatible outside the intentionally dropped action encoder. "
+            f"skipped={bad_skipped[:12]}, missing={bad_missing[:12]}, "
+            f"unexpected={list(unexpected)[:12]}. "
+            "Pass --allow_partial_checkpoint only if this mismatch is intentional."
+        )
 
-def _make_dataloaders(args: Any) -> Tuple[AcceRLWindowDataset, AcceRLWindowDataset, Any, Any]:
+
+def _load_norm_stats(path: str, condition_mode: str) -> Dict[str, np.ndarray]:
+    with open(path, "r", encoding="utf-8") as f:
+        payload = json.load(f)
+    if payload.get("condition_mode") != condition_mode:
+        raise ValueError(
+            f"Condition stats at {path} were computed for {payload.get('condition_mode')!r}, "
+            f"not {condition_mode!r}."
+        )
+    return {
+        "p01": np.asarray(payload["condition_p01"], dtype=np.float32),
+        "p99": np.asarray(payload["condition_p99"], dtype=np.float32),
+    }
+
+
+def _make_dataloaders(
+    args: Any,
+    accelerator: Accelerator,
+) -> Tuple[AcceRLWindowDataset, AcceRLWindowDataset, Any, Any]:
     dataset_dir = Path(args.accerl_dataset_dir)
+    if not dataset_dir.is_dir():
+        raise FileNotFoundError(f"AcceRL dataset directory not found: {dataset_dir}")
     entries = _load_metadata_entries(dataset_dir)
+    if not entries:
+        raise ValueError(f"No metadata entries or .pt episodes found under {dataset_dir}")
     train_entries, val_entries = _split_by_episode(entries, args.val_ratio, args.split_seed)
     if not val_entries:
-        val_entries = train_entries[: max(1, min(len(train_entries), int(args.video_num) * 2))]
+        raise ValueError(
+            "Episode split produced no validation data. Use a positive --val_ratio "
+            "with at least two episodes; training data will not be reused for validation."
+        )
 
-    train_dataset = AcceRLWindowDataset(args, mode="train", entries=train_entries)
-    val_dataset = AcceRLWindowDataset(args, mode="val", entries=val_entries, norm_stats=train_dataset.norm_stats)
-    train_dataset[0]
+    norm_stats = None
+    if args.normalize_condition == "bounds":
+        if not args.stat_output_path:
+            raise ValueError("--stat_output_path is required when --normalize_condition=bounds")
+        if accelerator.is_main_process:
+            stats_dataset = AcceRLWindowDataset(args, mode="train", entries=train_entries)
+            stats_dataset.save_norm_stats(args.stat_output_path)
+            del stats_dataset
+        accelerator.wait_for_everyone()
+        norm_stats = _load_norm_stats(args.stat_output_path, args.condition_mode)
 
-    if args.stat_output_path:
-        train_dataset.save_norm_stats(args.stat_output_path)
+    train_dataset = AcceRLWindowDataset(
+        args,
+        mode="train",
+        entries=train_entries,
+        norm_stats=norm_stats,
+    )
+    val_dataset = AcceRLWindowDataset(
+        args,
+        mode="val",
+        entries=val_entries,
+        norm_stats=norm_stats,
+    )
 
     train_dataloader = torch.utils.data.DataLoader(
         train_dataset,
@@ -378,7 +491,7 @@ def _make_dataloaders(args: Any) -> Tuple[AcceRLWindowDataset, AcceRLWindowDatas
     val_dataloader = torch.utils.data.DataLoader(
         val_dataset,
         batch_size=args.train_batch_size,
-        shuffle=args.shuffle,
+        shuffle=False,
         num_workers=args.num_workers,
         pin_memory=True,
         persistent_workers=args.num_workers > 0,
@@ -503,26 +616,39 @@ def main(args: Any) -> None:
         project_dir=args.output_dir,
     )
 
-    model = CrtlWorld(args)
-    _load_checkpoint_flexible(model, args.ckpt_path, args.drop_action_encoder)
+    model = AcceRLCtrlWorld(args)
+    _load_checkpoint_flexible(
+        model,
+        args.ckpt_path,
+        args.drop_action_encoder,
+        args.allow_partial_checkpoint,
+    )
     model.to(accelerator.device)
     model.train()
-    optimizer = torch.optim.AdamW(model.parameters(), lr=args.learning_rate)
+    trainable_parameters = [parameter for parameter in model.parameters() if parameter.requires_grad]
+    if not trainable_parameters:
+        raise ValueError("No trainable parameters remain after applying the freeze configuration.")
+    optimizer = torch.optim.AdamW(trainable_parameters, lr=args.learning_rate)
 
     if accelerator.is_main_process:
         os.makedirs(args.output_dir, exist_ok=True)
         if trackers:
-            accelerator.init_trackers(args.wandb_project_name, config={"script": "train_wm_accerl_pt"})
+            # TensorBoard writes an extra event file in a timestamped subdir when
+            # hparams/config are logged. Keep pure TensorBoard runs to scalar logs.
+            tracker_config = {"script": "train_wm_accerl_pt"} if "wandb" in trackers else None
+            accelerator.init_trackers(args.wandb_project_name, config=tracker_config)
         print(f"Output dir: {args.output_dir}")
         print(f"Condition mode: {args.condition_mode}, action_dim={args.action_dim}")
+        print(f"Trainable parameters: {sum(p.numel() for p in trainable_parameters):,}")
 
-    train_dataset, val_dataset, train_dataloader, val_dataloader = _make_dataloaders(args)
+    train_dataset, val_dataset, train_dataloader, val_dataloader = _make_dataloaders(args, accelerator)
     model, optimizer, train_dataloader, val_dataloader = accelerator.prepare(
         model, optimizer, train_dataloader, val_dataloader
     )
 
     total_batch_size = args.train_batch_size * accelerator.num_processes * args.gradient_accumulation_steps
-    num_train_epochs = math.ceil(args.max_train_steps * args.gradient_accumulation_steps * total_batch_size / len(train_dataloader))
+    updates_per_epoch = max(1, math.ceil(len(train_dataloader) / args.gradient_accumulation_steps))
+    num_train_epochs = math.ceil(args.max_train_steps / updates_per_epoch)
     logger.info("***** Running AcceRL-PT Ctrl-World training *****")
     logger.info(f"  Train samples = {len(train_dataset)}")
     logger.info(f"  Val samples = {len(val_dataset)}")
@@ -531,6 +657,9 @@ def main(args: Any) -> None:
 
     global_step = 0
     train_loss = 0.0
+    train_grad_norm_sum = 0.0
+    train_grad_clip_ratio_sum = 0.0
+    grad_log_count = 0
     log_interval_start_time = time.perf_counter()
     best_val_loss = None
     progress_bar = tqdm(range(global_step, args.max_train_steps), disable=not accelerator.is_local_main_process)
@@ -546,7 +675,12 @@ def main(args: Any) -> None:
                 train_loss += avg_loss.item() / args.gradient_accumulation_steps
                 accelerator.backward(loss_gen)
                 if accelerator.sync_gradients:
-                    accelerator.clip_grad_norm_(model.parameters(), args.max_grad_norm)
+                    grad_norm = accelerator.clip_grad_norm_(model.parameters(), args.max_grad_norm)
+                    grad_norm_value = float(grad_norm)
+                    train_grad_norm_sum += grad_norm_value
+                    if args.max_grad_norm > 0:
+                        train_grad_clip_ratio_sum += grad_norm_value / args.max_grad_norm
+                    grad_log_count += 1
                 optimizer.step()
                 optimizer.zero_grad()
 
@@ -563,10 +697,16 @@ def main(args: Any) -> None:
                     "train/learning_rate": optimizer.param_groups[0]["lr"],
                     "train/samples_per_sec": (args.log_steps * total_batch_size) / max(elapsed, 1e-6),
                 }
+                if grad_log_count > 0:
+                    metrics["train/grad_norm"] = train_grad_norm_sum / grad_log_count
+                    metrics["train/grad_clip_ratio"] = train_grad_clip_ratio_sum / grad_log_count
                 progress_bar.set_postfix({"loss": metrics["train/loss"]})
                 if trackers:
                     accelerator.log(metrics, step=global_step)
                 train_loss = 0.0
+                train_grad_norm_sum = 0.0
+                train_grad_clip_ratio_sum = 0.0
+                grad_log_count = 0
                 log_interval_start_time = time.perf_counter()
 
             if args.checkpointing_steps > 0 and global_step % args.checkpointing_steps == 0 and accelerator.is_main_process:
@@ -574,7 +714,7 @@ def main(args: Any) -> None:
                 torch.save(accelerator.unwrap_model(model).state_dict(), save_path)
                 logger.info(f"Saved checkpoint to {save_path}")
 
-            if args.validation_steps > 0 and global_step % args.validation_steps == 5:
+            if args.validation_steps > 0 and global_step % args.validation_steps == 0:
                 val_loss = evaluate_validation_loss(
                     model,
                     val_dataloader,
@@ -582,8 +722,10 @@ def main(args: Any) -> None:
                     accelerator,
                     args.validation_loss_batches,
                 )
+                model.train()
                 if val_loss is not None and trackers:
                     accelerator.log({"val/loss": val_loss}, step=global_step)
+                accelerator.wait_for_everyone()
                 if accelerator.is_main_process:
                     if val_loss is not None and args.save_best_val_checkpoint:
                         if best_val_loss is None or val_loss < best_val_loss:
@@ -615,6 +757,7 @@ def main(args: Any) -> None:
                                 for key in metrics_all[0].keys()
                             }
                             accelerator.log(agg, step=global_step)
+                accelerator.wait_for_everyone()
 
             if global_step >= args.max_train_steps:
                 break
@@ -624,32 +767,56 @@ def main(args: Any) -> None:
 
 def parse_args() -> Any:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--accerl_dataset_dir", type=str, default="/mnt/data/lcx3/AcceRL/tests_dsj/dataset")
+    parser.add_argument(
+        "--accerl_dataset_dir",
+        type=str,
+        default="/mnt/data/lcx3/AcceRL/tests_dsj/dataset_episode",
+    )
     parser.add_argument("--condition_mode", type=str, choices=["action", "proprio", "action_proprio"], default="action")
     parser.add_argument("--normalize_condition", type=str, choices=["bounds", "none"], default="bounds")
     parser.add_argument(
         "--skip_choices",
         type=str,
-        default="1,2",
-        help="Comma-separated future skip choices. Default matches Dataset_mix: 1,2.",
+        default="1",
+        help="Comma-separated future skip choices. Single-step delta actions require 1.",
     )
     parser.add_argument(
         "--skip_his_multiplier",
         type=int,
-        default=4,
-        help="History stride multiplier. Default matches Dataset_mix: skip_his = skip * 4.",
+        default=1,
+        help="History stride multiplier. Single-step delta actions require 1.",
     )
     parser.add_argument(
         "--skip_his_zero_prob",
         type=float,
-        default=0.15,
-        help="Probability of setting skip_his to 0. Default matches Dataset_mix: 0.15.",
+        default=0.0,
+        help="Probability of setting skip_his to 0. Single-step delta actions require 0.",
     )
     parser.add_argument("--stat_output_path", type=str, default=None)
     parser.add_argument("--val_ratio", type=float, default=0.1)
     parser.add_argument("--split_seed", type=int, default=7)
     parser.add_argument("--max_samples", type=int, default=None)
-    parser.add_argument("--drop_action_encoder", action="store_true")
+    action_encoder_group = parser.add_mutually_exclusive_group()
+    action_encoder_group.add_argument(
+        "--drop_action_encoder",
+        dest="drop_action_encoder",
+        action="store_true",
+        help="Do not load action_encoder weights from the checkpoint (default).",
+    )
+    action_encoder_group.add_argument(
+        "--keep_action_encoder",
+        dest="drop_action_encoder",
+        action="store_false",
+        help="Reuse checkpoint action_encoder weights only when condition semantics match.",
+    )
+    parser.set_defaults(drop_action_encoder=True)
+    parser.add_argument("--allow_partial_checkpoint", action="store_true")
+    parser.add_argument(
+        "--episode_cache_size",
+        type=int,
+        default=2,
+        help="Maximum full episodes cached per DataLoader worker.",
+    )
 
     parser.add_argument("--svd_model_path", type=str, default=None)
     parser.add_argument("--clip_model_path", type=str, default=None)
@@ -683,13 +850,15 @@ def parse_args() -> Any:
     parser.add_argument("--log_steps", type=int, default=100)
     parser.add_argument("--save_best_val_checkpoint", action="store_true")
     parser.add_argument("--label_video_rows", type=int, default=1)
-    parser.add_argument("--eval_metrics", type=str, default="psnr")
+    parser.add_argument("--eval_metrics", type=str, default="ssim,lpips,psnr,fid")
     parser.add_argument("--fid_max_frames", type=int, default=None)
 
     cli_args = parser.parse_args()
     cli_args.skip_choices = tuple(int(x) for x in str(cli_args.skip_choices).split(",") if x.strip())
-    if not cli_args.skip_choices:
-        raise ValueError("--skip_choices must contain at least one integer")
+    if not cli_args.skip_choices or any(x <= 0 for x in cli_args.skip_choices):
+        raise ValueError("--skip_choices must contain at least one positive integer")
+    if not 0.0 < cli_args.val_ratio < 1.0:
+        raise ValueError("--val_ratio must be strictly between 0 and 1")
 
     args = wm_args()
     args.ckpt_path = None
@@ -710,9 +879,9 @@ def parse_args() -> Any:
     args.validation_loss_batches = 2
     args.wandb_project_name = "ctrl_world_accerl"
     args.output_dir = None
-    args.skip_choices = (1, 2)
-    args.skip_his_multiplier = 4
-    args.skip_his_zero_prob = 0.15
+    args.skip_choices = (1,)
+    args.skip_his_multiplier = 1
+    args.skip_his_zero_prob = 0.0
 
     for key, value in vars(cli_args).items():
         if value is not None:
