@@ -293,6 +293,7 @@ def main(args):
         from ctrl_world.dataset.dataset_droid_exp33 import Dataset_mix
         train_dataset = Dataset_mix(args,mode='train')
         val_dataset = Dataset_mix(args,mode='val')
+        train_dataset[0]
     train_dataloader = torch.utils.data.DataLoader(
         train_dataset, 
         batch_size=args.train_batch_size,
