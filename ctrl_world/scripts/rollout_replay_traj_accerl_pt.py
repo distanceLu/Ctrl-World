@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 from __future__ import annotations
-
+'''
+example usage:CUDA_VISIBLE_DEVICES=1 /mnt/data/lcx3/envs/merged-env/bin/python scripts/rollout_replay_traj_accerl_pt.py --accerl_dataset_dir /mnt/data/lcx3/AcceRL/tests_dsj/dataset_episode --svd_model_path /mnt/data/lcx3/checkpoint/ctrl_world/svd/svd_model --clip_model_path /mnt/data/lcx3/checkpoint/ctrl_world/clip/clip_model --ckpt_path /mnt/data/lcx3/Ctrl-World/model_ckpt/libero_vla_delta_finetune/2026-07-21T16-40-56_libero_vla_delta_finetune/checkpoint-20000.pt --num_cams 2 --num_history 6 --num_frames 5 --pred_step 5 --height 192 --width 320 --down_sample 1 --skip_step 1 --history_stride 1 --normalize_condition bounds --interact_num 12 --episode_ids 0 --start_idxs 28 --device cuda:0
+'''
 """
 Replay a trained Ctrl-World checkpoint on AcceRL full-episode .pt data.
 
@@ -91,6 +93,31 @@ def _select_entries(entries: Sequence[Dict[str, Any]], episode_ids: Optional[str
                 )
         return selected
     return list(entries[: max(1, int(max_episodes))])
+
+
+def _entry_task_id(entry: Dict[str, Any]) -> Optional[int]:
+    if "task_id" in entry:
+        try:
+            return int(entry["task_id"])
+        except Exception:
+            return None
+    stem = Path(entry["path"]).stem
+    if stem.startswith("task"):
+        token = stem.split("_", 1)[0].removeprefix("task")
+        if token.isdigit():
+            return int(token)
+    return None
+
+
+def _filter_entries_by_task(entries: Sequence[Dict[str, Any]], task_ids: Optional[str]) -> List[Dict[str, Any]]:
+    if not task_ids:
+        return list(entries)
+    wanted = {int(x.strip()) for x in str(task_ids).split(",") if x.strip()}
+    filtered = [entry for entry in entries if _entry_task_id(entry) in wanted]
+    if not filtered:
+        available = sorted({tid for tid in (_entry_task_id(entry) for entry in entries) if tid is not None})
+        raise ValueError(f"No episodes found for --task_ids {sorted(wanted)}. Available task ids: {available}")
+    return filtered
 
 
 def _compute_condition_stats_from_dataset(dataset_dir: Path) -> Dict[str, np.ndarray]:
@@ -385,6 +412,7 @@ def _make_args() -> Any:
     parser.add_argument("--ckpt_path", type=str, required=True)
     parser.add_argument("--data_stat_path", type=str, default=None)
     parser.add_argument("--normalize_condition", choices=["bounds", "none"], default="bounds")
+    parser.add_argument("--task_ids", type=str, default=None, help="Comma-separated AcceRL task ids to replay, e.g. 0 or 0,3.")
     parser.add_argument("--episode_ids", type=str, default=None, help="Comma-separated zero-based indices or episode file stems.")
     parser.add_argument("--max_episodes", type=int, default=3)
     parser.add_argument("--start_idxs", type=str, default=None)
@@ -401,6 +429,15 @@ def _make_args() -> Any:
     parser.add_argument("--skip_step", type=int, default=1)
     parser.add_argument("--down_sample", type=int, default=1)
     parser.add_argument("--history_idx", type=str, default="0,0,-8,-6,-4,-2")
+    parser.add_argument(
+        "--history_stride",
+        type=int,
+        default=None,
+        help=(
+            "Use training-style per-frame history with this stride. "
+            "For no-skip training with skip_his_multiplier=1, set --history_stride 1."
+        ),
+    )
     parser.add_argument("--num_inference_steps", type=int, default=50)
     parser.add_argument("--decode_chunk_size", type=int, default=7)
     parser.add_argument("--guidance_scale", type=float, default=1.0)
@@ -431,7 +468,90 @@ def _make_args() -> Any:
         raise ValueError("This replay script expects --pred_step == --num_frames, matching Ctrl-World training.")
     if int(args.num_cams) not in {1, 2}:
         raise ValueError("AcceRL episodes support --num_cams 1 or 2.")
+    if args.history_stride is not None:
+        args.history_stride = int(args.history_stride)
+        if args.history_stride <= 0:
+            raise ValueError("--history_stride must be positive")
+        if int(args.skip_step) != 1:
+            raise ValueError("--history_stride mode currently expects --skip_step 1")
     return args
+
+
+def _combined_latent_at(video_latents: List[torch.Tensor], frame_idx: int) -> torch.Tensor:
+    return torch.cat([v[int(frame_idx)] for v in video_latents], dim=1).unsqueeze(0)
+
+
+def _run_contiguous_history_replay(
+    agent: AcceRLReplayAgent,
+    args: Any,
+    entry: Dict[str, Any],
+    start_idx: int,
+) -> None:
+    history_span = int(args.num_history) * int(args.history_stride)
+    rollout_steps = history_span + int((args.pred_step - 1) * args.interact_num + 1)
+    action_gt, _video_rgb, video_latents, instruction = agent.get_episode_info(
+        entry,
+        start_idx - history_span,
+        rollout_steps,
+    )
+    current_offset = history_span
+    print("[accerl replay] instruction:", instruction)
+    print("[accerl replay] current dataset frame index:", start_idx)
+    print("[accerl replay] delta action at current:", action_gt[current_offset])
+
+    latent_buffer = [_combined_latent_at(video_latents, i) for i in range(current_offset + 1)]
+    action_buffer = [action_gt[i : i + 1] for i in range(current_offset + 1)]
+    history_lags = list(range(int(args.num_history) * int(args.history_stride), 0, -int(args.history_stride)))
+    video_to_save = []
+
+    for interact_id in range(int(args.interact_num)):
+        seq_start = current_offset + int(interact_id * (args.pred_step - 1))
+        seq_end = seq_start + int(args.pred_step)
+        future_action = action_gt[seq_start:seq_end]
+        video_latent_true = [v[seq_start:seq_end] for v in video_latents]
+
+        history_action = np.concatenate([action_buffer[-1 - lag] for lag in history_lags], axis=0)
+        action_cond = np.concatenate([history_action, future_action], axis=0)
+        his_cond_input = torch.cat([latent_buffer[-1 - lag] for lag in history_lags], dim=0).unsqueeze(0)
+        current_latent = latent_buffer[-1]
+
+        print(f"[accerl replay] episode={Path(entry['path']).stem}, interact={interact_id}/{args.interact_num}")
+        videos_cat, _pred_rgb, pred_latents_last = agent.forward_wm(
+            action_cond,
+            video_latent_true,
+            current_latent,
+            his_cond_input,
+            instruction,
+        )
+
+        # The model predicts [current, current+1, ..., current+pred_step-1].
+        # Current already exists in the buffer, so append only future frames.
+        for rel_i in range(1, int(args.pred_step)):
+            latent_buffer.append(torch.cat([v[rel_i] for v in pred_latents_last], dim=1).unsqueeze(0))
+            action_buffer.append(action_gt[seq_start + rel_i : seq_start + rel_i + 1])
+
+        if interact_id == int(args.interact_num) - 1:
+            video_to_save.append(videos_cat)
+        else:
+            video_to_save.append(videos_cat[: int(args.pred_step) - 1])
+
+    _save_replay_video(args, entry, start_idx, instruction, video_to_save)
+
+
+def _save_replay_video(
+    args: Any,
+    entry: Dict[str, Any],
+    start_idx: int,
+    instruction: str,
+    video_to_save: Sequence[np.ndarray],
+) -> None:
+    video = np.concatenate(video_to_save, axis=0)
+    uuid = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
+    stem = Path(entry["path"]).stem
+    text_id = instruction.replace(" ", "_").replace(",", "").replace(".", "")[:40]
+    filename = Path(args.save_dir) / f"time_{uuid}_{stem}_start_{start_idx}_{text_id}.mp4"
+    mediapy.write_video(str(filename), video, fps=4)
+    print(f"[accerl replay] saved video: {filename}")
 
 
 def main(args: Any) -> None:
@@ -439,12 +559,15 @@ def main(args: Any) -> None:
     entries = [e for e in entries if Path(e["path"]).exists()]
     if not entries:
         raise FileNotFoundError(f"No episode .pt files found under {args.accerl_dataset_dir}")
+    entries = _filter_entries_by_task(entries, args.task_ids)
     selected = _select_entries(entries, args.episode_ids, args.max_episodes)
     start_idxs = _parse_int_list(args.start_idxs, len(selected), default=0)
 
     print(f"[accerl replay] dataset: {args.accerl_dataset_dir}")
     print(f"[accerl replay] checkpoint: {args.ckpt_path}")
     print(f"[accerl replay] num_cams={args.num_cams}, image_size={args.height}x{args.width}")
+    if args.task_ids:
+        print(f"[accerl replay] task_ids: {args.task_ids}")
     print(f"[accerl replay] selected episodes: {[Path(e['path']).name for e in selected]}")
 
     agent = AcceRLReplayAgent(args)
@@ -452,6 +575,10 @@ def main(args: Any) -> None:
     Path(args.save_dir).mkdir(parents=True, exist_ok=True)
 
     for entry, start_idx in zip(selected, start_idxs):
+        if args.history_stride is not None:
+            _run_contiguous_history_replay(agent, args, entry, start_idx)
+            continue
+
         action_gt, video_rgb, video_latents, instruction = agent.get_episode_info(entry, start_idx, rollout_steps)
         print("[accerl replay] instruction:", instruction)
         print("[accerl replay] delta action at t=0:", action_gt[0])
@@ -489,13 +616,7 @@ def main(args: Any) -> None:
             else:
                 video_to_save.append(videos_cat[: int(args.pred_step) - 1])
 
-        video = np.concatenate(video_to_save, axis=0)
-        uuid = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
-        stem = Path(entry["path"]).stem
-        text_id = instruction.replace(" ", "_").replace(",", "").replace(".", "")[:40]
-        filename = Path(args.save_dir) / f"time_{uuid}_{stem}_start_{start_idx}_{text_id}.mp4"
-        mediapy.write_video(str(filename), video, fps=4)
-        print(f"[accerl replay] saved video: {filename}")
+        _save_replay_video(args, entry, start_idx, instruction, video_to_save)
 
 
 if __name__ == "__main__":
