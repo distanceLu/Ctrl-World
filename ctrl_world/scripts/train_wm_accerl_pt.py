@@ -3,7 +3,7 @@ from __future__ import annotations
 
 '''
 example(从libero state 开始训练 重新训练action encoder)
-CUDA_VISIBLE_DEVICES=4,5,6,7 accelerate launch --num_processes 4 scripts/train_wm_accerl_pt.py --accerl_dataset_dir /mnt/data/lcx3/AcceRL/tests_dsj/dataset_episode --svd_model_path /mnt/data/lcx3/checkpoint/ctrl_world/svd/svd_model --clip_model_path /mnt/data/lcx3/checkpoint/ctrl_world/clip/clip_model --ckpt_path /mnt/data/lcx3/Ctrl-World/model_ckpt/libero_spatial/2026-07-03T16-55-44_libero_spatial/checkpoint-100000.pt --drop_action_encoder --condition_mode action --num_cams 2 --num_history 6 --num_frames 5 --height 192 --width 320 --skip_choices 1 --skip_his_multiplier 1 --skip_his_zero_prob 0 --train_batch_size 2 --learning_rate 1e-6 --max_train_steps 10000 --checkpointing_steps 2000 --validation_steps 1000 --tag delta_action_retrain_encoder
+CUDA_VISIBLE_DEVICES=0,1,2,3 accelerate launch --num_processes 4 scripts/train_wm_accerl_pt.py --accerl_dataset_dir /mnt/data/lcx3/AcceRL/tests_dsj/dataset_episode --svd_model_path /mnt/data/lcx3/checkpoint/ctrl_world/svd/svd_model --clip_model_path /mnt/data/lcx3/checkpoint/ctrl_world/clip/clip_model --ckpt_path /mnt/data/lcx3/Ctrl-World/model_ckpt/libero_spatial/2026-07-03T16-55-44_libero_spatial/checkpoint-100000.pt --drop_action_encoder --condition_mode action --num_cams 2 --num_history 6 --num_frames 5 --height 192 --width 320 --skip_choices 1 --skip_his_multiplier 1 --skip_his_zero_prob 0 --train_batch_size 2 --learning_rate 1e-6 --max_train_steps 10000 --checkpointing_steps 2000 --validation_steps 1000 --tag delta_action_retrain_encoder
 '''
 """
 Train Ctrl-World directly from AcceRL LIBERO rollout .pt episodes.
@@ -439,6 +439,57 @@ def _load_norm_stats(path: str, condition_mode: str) -> Dict[str, np.ndarray]:
     }
 
 
+def _resolve_norm_stats(
+    args: Any,
+    accelerator: Accelerator,
+    train_entries: Sequence[Dict[str, Any]],
+) -> Optional[Dict[str, np.ndarray]]:
+    """Compute/load bounds stats on rank0 and broadcast to all ranks.
+
+    Avoids a multi-process race on reading ``condition_stat.json`` from disk
+    immediately after the main process writes it.
+    """
+    if args.normalize_condition != "bounds":
+        return None
+    if not args.stat_output_path:
+        raise ValueError("--stat_output_path is required when --normalize_condition=bounds")
+
+    stat_path = Path(args.stat_output_path)
+    if not stat_path.is_absolute():
+        # Keep all ranks on the same absolute path regardless of launcher cwd.
+        stat_path = (Path.cwd() / stat_path).resolve()
+        args.stat_output_path = str(stat_path)
+
+    action_dim = int(args.action_dim)
+    p01 = torch.zeros(action_dim, dtype=torch.float32, device=accelerator.device)
+    p99 = torch.zeros(action_dim, dtype=torch.float32, device=accelerator.device)
+
+    if accelerator.is_main_process:
+        if stat_path.exists():
+            loaded = _load_norm_stats(str(stat_path), args.condition_mode)
+            p01.copy_(torch.as_tensor(loaded["p01"], dtype=torch.float32))
+            p99.copy_(torch.as_tensor(loaded["p99"], dtype=torch.float32))
+            print(f"Loaded condition stats from {stat_path}")
+        else:
+            stats_dataset = AcceRLWindowDataset(args, mode="train", entries=train_entries)
+            assert stats_dataset.norm_stats is not None
+            stats_dataset.save_norm_stats(str(stat_path))
+            p01.copy_(torch.as_tensor(stats_dataset.norm_stats["p01"], dtype=torch.float32))
+            p99.copy_(torch.as_tensor(stats_dataset.norm_stats["p99"], dtype=torch.float32))
+            print(f"Wrote condition stats to {stat_path}")
+            del stats_dataset
+
+    if accelerator.num_processes > 1:
+        torch.distributed.broadcast(p01, src=0)
+        torch.distributed.broadcast(p99, src=0)
+    accelerator.wait_for_everyone()
+
+    return {
+        "p01": p01.detach().cpu().numpy().astype(np.float32),
+        "p99": p99.detach().cpu().numpy().astype(np.float32),
+    }
+
+
 def _make_dataloaders(
     args: Any,
     accelerator: Accelerator,
@@ -456,16 +507,7 @@ def _make_dataloaders(
             "with at least two episodes; training data will not be reused for validation."
         )
 
-    norm_stats = None
-    if args.normalize_condition == "bounds":
-        if not args.stat_output_path:
-            raise ValueError("--stat_output_path is required when --normalize_condition=bounds")
-        if accelerator.is_main_process:
-            stats_dataset = AcceRLWindowDataset(args, mode="train", entries=train_entries)
-            stats_dataset.save_norm_stats(args.stat_output_path)
-            del stats_dataset
-        accelerator.wait_for_everyone()
-        norm_stats = _load_norm_stats(args.stat_output_path, args.condition_mode)
+    norm_stats = _resolve_norm_stats(args, accelerator, train_entries)
 
     train_dataset = AcceRLWindowDataset(
         args,
@@ -630,8 +672,10 @@ def main(args: Any) -> None:
         raise ValueError("No trainable parameters remain after applying the freeze configuration.")
     optimizer = torch.optim.AdamW(trainable_parameters, lr=args.learning_rate)
 
+    # Ensure output dir exists before any rank writes condition_stat.json under it.
+    os.makedirs(args.output_dir, exist_ok=True)
+    accelerator.wait_for_everyone()
     if accelerator.is_main_process:
-        os.makedirs(args.output_dir, exist_ok=True)
         if trackers:
             # TensorBoard writes an extra event file in a timestamped subdir when
             # hparams/config are logged. Keep pure TensorBoard runs to scalar logs.
