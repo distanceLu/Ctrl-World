@@ -658,29 +658,37 @@ def validate_video_generation_accerl(
         )
 
     pred_latents = einops.rearrange(pred_latents, "b f c (m h) w -> (b m) f c h w", m=num_cams)
-    video_gt_all = torch.cat([his_latent_gt, future_latent_gt], dim=1)
-    video_gt_views = einops.rearrange(video_gt_all, "b f c (m h) w -> (b m) f c h w", m=num_cams)
-
-    video_gt_dec = _decode_latents(pipeline, video_gt_views, args.decode_chunk_size)
     video_pred_dec = _decode_latents(pipeline, pred_latents, args.decode_chunk_size)
+
+    # Evaluate against the original dataset pixels, not a VAE reconstruction of
+    # the GT. This makes val/* directly comparable to the raw-pixel VAE ceiling.
+    video_gt_raw = einops.rearrange(pixels, "b f m c h w -> (b m) f c h w")
+    metric_gt_raw = video_gt_raw[:, args.num_history : args.num_history + args.num_frames]
+    if metric_gt_raw.shape != video_pred_dec.shape:
+        raise ValueError(
+            "Raw GT and decoded prediction are not aligned: "
+            f"{tuple(metric_gt_raw.shape)} vs {tuple(video_pred_dec.shape)}"
+        )
+    metric_gt_raw_01 = (metric_gt_raw / 2.0 + 0.5).clamp(0, 1)
+    metric_pred_01 = (video_pred_dec / 2.0 + 0.5).clamp(0, 1)
 
     metrics = {}
     if metric_evaluator is not None:
         metrics = metric_evaluator.compute(
-            (video_gt_dec[:, args.num_history : args.num_history + args.num_frames] / 2.0 + 0.5).clamp(0, 1),
-            (video_pred_dec / 2.0 + 0.5).clamp(0, 1),
+            metric_gt_raw_01,
+            metric_pred_01,
         )
         metrics.update(
             metric_evaluator.compute_per_horizon(
-                (video_gt_dec[:, args.num_history : args.num_history + args.num_frames] / 2.0 + 0.5).clamp(0, 1),
-                (video_pred_dec / 2.0 + 0.5).clamp(0, 1),
+                metric_gt_raw_01,
+                metric_pred_01,
             )
         )
 
     # NumPy has no bfloat16 dtype. Validation runs under Accelerator.autocast(),
-    # so decoded videos must be converted to fp32 before moving them to NumPy.
+    # so predicted videos must be converted to fp32 before moving them to NumPy.
     gt_np = (
-        ((video_gt_dec / 2.0 + 0.5).clamp(0, 1) * 255)
+        ((video_gt_raw / 2.0 + 0.5).clamp(0, 1) * 255)
         .detach()
         .float()
         .cpu()
