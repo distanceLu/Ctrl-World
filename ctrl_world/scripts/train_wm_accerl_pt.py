@@ -5,6 +5,47 @@ from __future__ import annotations
 example(从libero state 开始训练 重新训练action encoder)
 CUDA_VISIBLE_DEVICES=0,1,2,3 accelerate launch --num_processes 4 scripts/train_wm_accerl_pt.py --accerl_dataset_dir /mnt/data/lcx3/AcceRL/tests_dsj/dataset_episode --svd_model_path /mnt/data/lcx3/checkpoint/ctrl_world/svd/svd_model --clip_model_path /mnt/data/lcx3/checkpoint/ctrl_world/clip/clip_model --ckpt_path /mnt/data/lcx3/Ctrl-World/model_ckpt/libero_spatial/2026-07-03T16-55-44_libero_spatial/checkpoint-100000.pt --drop_action_encoder --condition_mode action --num_cams 2 --num_history 6 --num_frames 5 --height 192 --width 320 --skip_choices 1 --skip_his_multiplier 1 --skip_his_zero_prob 0 --train_batch_size 2 --learning_rate 1e-6 --max_train_steps 10000 --checkpointing_steps 2000 --validation_steps 1000 --tag delta_action_retrain_encoder
 '''
+'''
+CUDA_VISIBLE_DEVICES=1,2 \
+  accelerate launch \
+    --num_processes 2 \
+    --main_process_port 29517 \
+    scripts/train_wm_accerl_pt.py \
+    --accerl_dataset_dir /mnt/data/lcx3/AcceRL/tests_dsj/dataset_episode \
+    --svd_model_path /mnt/data/lcx3/checkpoint/ctrl_world/svd/svd_model \
+    --clip_model_path /mnt/data/lcx3/checkpoint/ctrl_world/clip/clip_model \
+    --ckpt_path /mnt/data/lcx3/Ctrl-World/model_ckpt/libero_spatial/2026-07-03T16-55-44_libero_spatial/checkpoint-100000.pt \
+    --drop_action_encoder \
+    --condition_mode action \
+    --normalize_condition bounds \
+    --num_cams 2 \
+    --height 192 \
+    --width 320 \
+    --num_history 6 \
+    --num_frames 5 \
+    --down_sample 1 \
+    --skip_choices 1 \
+    --skip_his_multiplier 1 \
+    --skip_his_zero_prob 0 \
+    --val_ratio 0.1 \
+    --split_seed 7 \
+    --train_batch_size 2 \
+    --gradient_accumulation_steps 2 \
+    --num_workers 2 \
+    --episode_cache_size 2 \
+    --mixed_precision bf16 \
+    --learning_rate 1e-6 \
+    --max_train_steps 100000 \
+    --log_steps 100 \
+    --validation_steps 2000 \
+    --validation_loss_batches 20 \
+    --video_num 1 \
+    --checkpointing_steps 10000 \
+    --save_best_val_checkpoint \
+    --eval_metrics ssim,lpips,psnr \
+    --log_backend tensorboard \
+    --tag libero_vla_delta_retrain_full
+'''
 """
 Train Ctrl-World directly from AcceRL LIBERO rollout .pt episodes.
 
@@ -629,9 +670,29 @@ def validate_video_generation_accerl(
             (video_gt_dec[:, args.num_history : args.num_history + args.num_frames] / 2.0 + 0.5).clamp(0, 1),
             (video_pred_dec / 2.0 + 0.5).clamp(0, 1),
         )
+        metrics.update(
+            metric_evaluator.compute_per_horizon(
+                (video_gt_dec[:, args.num_history : args.num_history + args.num_frames] / 2.0 + 0.5).clamp(0, 1),
+                (video_pred_dec / 2.0 + 0.5).clamp(0, 1),
+            )
+        )
 
-    gt_np = ((video_gt_dec / 2.0 + 0.5).clamp(0, 1) * 255).detach().cpu().numpy()
-    pred_np = ((video_pred_dec / 2.0 + 0.5).clamp(0, 1) * 255).detach().cpu().numpy()
+    # NumPy has no bfloat16 dtype. Validation runs under Accelerator.autocast(),
+    # so decoded videos must be converted to fp32 before moving them to NumPy.
+    gt_np = (
+        ((video_gt_dec / 2.0 + 0.5).clamp(0, 1) * 255)
+        .detach()
+        .float()
+        .cpu()
+        .numpy()
+    )
+    pred_np = (
+        ((video_pred_dec / 2.0 + 0.5).clamp(0, 1) * 255)
+        .detach()
+        .float()
+        .cpu()
+        .numpy()
+    )
     gt_np = gt_np.transpose(0, 1, 3, 4, 2).astype(np.uint8)
     pred_np = pred_np.transpose(0, 1, 3, 4, 2).astype(np.uint8)
     pred_np = np.concatenate([gt_np[:, : args.num_history], pred_np], axis=1)

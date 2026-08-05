@@ -104,8 +104,9 @@ class ValidationMetricsEvaluator:
             )
             return None
 
-    def compute(self, video_gt, video_pred):
-        if not self.metrics:
+    def compute(self, video_gt, video_pred, prefix="val", metrics=None):
+        selected_metrics = self.metrics if metrics is None else list(metrics)
+        if not selected_metrics:
             return {}
 
         # Inputs: [B, T, C, H, W] in [0, 1]
@@ -115,25 +116,35 @@ class ValidationMetricsEvaluator:
         pred_flat = pred.flatten(0, 1)
 
         metric_values = {}
-        if "psnr" in self.metrics:
+        if "psnr" in selected_metrics:
             mse = F.mse_loss(pred_flat, gt_flat, reduction="none").flatten(1).mean(dim=1)
             psnr = 10.0 * torch.log10(1.0 / torch.clamp(mse, min=1e-10))
-            metric_values["val/psnr"] = float(psnr.mean().item())
+            metric_values[f"{prefix}/psnr"] = float(psnr.mean().item())
 
-        if "ssim" in self.metrics:
+        if "ssim" in selected_metrics:
             ssim_fn = self._init_ssim()
             if ssim_fn is not None:
-                ssim = ssim_fn(pred_flat, gt_flat, data_range=1.0)
-                metric_values["val/ssim"] = float(ssim.item())
+                # Validation generation is called inside Accelerator.autocast().
+                # TorchMetrics SSIM estimates local variances with convolutions;
+                # autocasting those convolutions to fp16/bf16 causes catastrophic
+                # cancellation and severely under-reports SSIM. Keep this metric
+                # in fp32 even when model inference uses mixed precision.
+                with torch.autocast(device_type=self.device.type, enabled=False):
+                    ssim = ssim_fn(
+                        pred_flat.float(),
+                        gt_flat.float(),
+                        data_range=1.0,
+                    )
+                metric_values[f"{prefix}/ssim"] = float(ssim.item())
 
-        if "lpips" in self.metrics:
+        if "lpips" in selected_metrics:
             lpips_model = self._init_lpips()
             if lpips_model is not None:
                 with torch.no_grad():
                     lpips_score = lpips_model(pred_flat * 2.0 - 1.0, gt_flat * 2.0 - 1.0)
-                metric_values["val/lpips"] = float(lpips_score.mean().item())
+                metric_values[f"{prefix}/lpips"] = float(lpips_score.mean().item())
 
-        if "fid" in self.metrics:
+        if "fid" in selected_metrics:
             fid_metric = self._init_fid()
             if fid_metric is not None:
                 with torch.no_grad():
@@ -151,9 +162,37 @@ class ValidationMetricsEvaluator:
                     fid_metric.reset()
                     fid_metric.update(real, real=True)
                     fid_metric.update(fake, real=False)
-                    metric_values["val/fid"] = float(fid_metric.compute().item())
+                    metric_values[f"{prefix}/fid"] = float(fid_metric.compute().item())
 
         return metric_values
+
+    def compute_per_horizon(self, video_gt, video_pred, prefix="val"):
+        """Compute true-future metrics where index 0 is the current frame.
+
+        Ctrl-World predicts ``[current, h1, h2, ...]``. FID is intentionally
+        omitted per horizon because each validation video contributes too few
+        images for a meaningful per-frame FID estimate.
+        """
+        if video_gt.ndim != 5 or video_pred.ndim != 5:
+            raise ValueError("Expected video tensors shaped [B,T,C,H,W].")
+        if video_gt.shape[:2] != video_pred.shape[:2]:
+            raise ValueError(
+                f"GT/pred video shapes are not horizon-aligned: "
+                f"{tuple(video_gt.shape)} vs {tuple(video_pred.shape)}"
+            )
+
+        frame_metrics = [name for name in self.metrics if name != "fid"]
+        values = {}
+        for horizon in range(1, video_gt.shape[1]):
+            values.update(
+                self.compute(
+                    video_gt[:, horizon : horizon + 1],
+                    video_pred[:, horizon : horizon + 1],
+                    prefix=f"{prefix}/h{horizon}",
+                    metrics=frame_metrics,
+                )
+            )
+        return values
 
 
 def resolve_log_trackers(log_backend):
@@ -555,11 +594,19 @@ def validate_video_generation(
             (metric_video_gt / 2.0 + 0.5).clamp(0, 1),
             (metric_video_pred / 2.0 + 0.5).clamp(0, 1),
         )
+        metrics.update(
+            metric_evaluator.compute_per_horizon(
+                (metric_video_gt / 2.0 + 0.5).clamp(0, 1),
+                (metric_video_pred / 2.0 + 0.5).clamp(0, 1),
+            )
+        )
 
     video_gt = ((video_gt / 2.0 + 0.5).clamp(0, 1)*255)
-    video_gt = video_gt.to(pipeline.unet.dtype).detach().cpu().numpy().transpose(0,1,3,4,2).astype(np.uint8)
+    # NumPy has no bfloat16 dtype. Keep mixed-precision generation, but convert
+    # visualization tensors to fp32 before exporting them to NumPy.
+    video_gt = video_gt.detach().float().cpu().numpy().transpose(0,1,3,4,2).astype(np.uint8)
     videos = ((videos / 2.0 + 0.5).clamp(0, 1)*255)
-    videos = videos.to(pipeline.unet.dtype).detach().cpu().numpy().transpose(0,1,3,4,2).astype(np.uint8) #(2,16,256,256,3)
+    videos = videos.detach().float().cpu().numpy().transpose(0,1,3,4,2).astype(np.uint8) #(2,16,256,256,3)
     videos = np.concatenate([video_gt[:, :args.num_history],videos],axis=1) #(2,16,512,256,3)
     videos = np.concatenate([video_gt,videos],axis=-3) #(2,16,512,256,3)
     videos = np.concatenate([video for video in videos],axis=-2).astype(np.uint8) # (16,512,256*batch,3)
