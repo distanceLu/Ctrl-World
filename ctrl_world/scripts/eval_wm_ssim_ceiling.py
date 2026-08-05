@@ -282,6 +282,7 @@ def generate_chunk(
     texts: List[str],
     args: Any,
     num_frames: int,
+    generator: Optional[torch.Generator] = None,
 ) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
     """Generate a prediction chunk.
 
@@ -334,6 +335,7 @@ def generate_chunk(
         return_dict=False,
         frame_level_cond=args.frame_level_cond,
         his_cond_zero=args.his_cond_zero,
+        generator=generator,
     )
 
     pred_views = einops.rearrange(pred_latents, "b f c (m h) w -> (b m) f c h w", m=num_cams)
