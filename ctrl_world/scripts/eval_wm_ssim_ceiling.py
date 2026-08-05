@@ -2,12 +2,12 @@
 """Evaluate Ctrl-World VAE reconstruction ceiling and per-horizon SSIM.
 
 Reports:
-  1) VAE encode->decode SSIM/PSNR/LPIPS on GT pixels (hard ceiling)
+  1) VAE encode->decode SSIM/PSNR/LPIPS on GT pixels (codec reference)
   2) Chunk generation metrics over future frames (current train_wm protocol)
   3) Per-horizon metrics, with agentview-only and all-cams averages
   4) Optional teacher-forced single-step (num_frames=1) metrics
 
-Uses the same Gaussian-window SSIM as AcceRL Diamond eval for comparability.
+Uses the same TorchMetrics FP32 SSIM implementation as train_wm.py.
 """
 from __future__ import annotations
 
@@ -42,6 +42,7 @@ from ctrl_world.scripts.train_wm_accerl_pt import (
     _load_metadata_entries,
     _load_norm_stats,
     _none_if_requested,
+    _episode_key,
     _split_by_episode,
 )
 
@@ -49,35 +50,19 @@ from ctrl_world.scripts.train_wm_accerl_pt import (
 def batch_ssim(
     predictions: torch.Tensor,
     targets: torch.Tensor,
-    window_size: int = 11,
-    sigma: float = 1.5,
 ) -> torch.Tensor:
-    """Gaussian-window SSIM for RGB images in [0, 1]. Returns [N]."""
-    channels = predictions.shape[1]
-    coordinates = torch.arange(
-        window_size, device=predictions.device, dtype=predictions.dtype
-    ) - (window_size - 1) / 2
-    kernel_1d = torch.exp(-(coordinates.square()) / (2 * sigma**2))
-    kernel_1d /= kernel_1d.sum()
-    kernel_2d = torch.outer(kernel_1d, kernel_1d)
-    window = kernel_2d.expand(channels, 1, window_size, window_size)
+    """Training-identical TorchMetrics SSIM in forced FP32; returns [N]."""
+    from torchmetrics.functional.image import structural_similarity_index_measure
 
-    mu_pred = F.conv2d(predictions, window, groups=channels)
-    mu_target = F.conv2d(targets, window, groups=channels)
-    mu_pred_sq = mu_pred.square()
-    mu_target_sq = mu_target.square()
-    mu_product = mu_pred * mu_target
-
-    variance_pred = F.conv2d(predictions.square(), window, groups=channels) - mu_pred_sq
-    variance_target = F.conv2d(targets.square(), window, groups=channels) - mu_target_sq
-    covariance = F.conv2d(predictions * targets, window, groups=channels) - mu_product
-
-    c1 = 0.01**2
-    c2 = 0.03**2
-    ssim_map = ((2 * mu_product + c1) * (2 * covariance + c2)) / (
-        (mu_pred_sq + mu_target_sq + c1) * (variance_pred + variance_target + c2)
-    )
-    return ssim_map.mean(dim=(1, 2, 3))
+    # train_wm validation is nested inside Accelerator.autocast(). Disable it
+    # here too so the local-moment convolutions are always evaluated in FP32.
+    with torch.autocast(device_type=predictions.device.type, enabled=False):
+        return structural_similarity_index_measure(
+            predictions.float(),
+            targets.float(),
+            data_range=1.0,
+            reduction="none",
+        )
 
 
 def _to_01(x: torch.Tensor) -> torch.Tensor:
@@ -100,6 +85,22 @@ class MetricAccumulator:
 
     def as_dict(self) -> Dict[str, float]:
         return {k: self.sums[k] / self.counts[k] for k in sorted(self.sums) if self.counts[k] > 0}
+
+
+def _vae_eval_indices(
+    dataset: AcceRLWindowDataset,
+    args: Any,
+    max_batches: int,
+) -> List[int]:
+    num_items = min(len(dataset), max_batches * int(args.eval_batch_size))
+    if num_items <= 0:
+        return []
+    strategy = str(getattr(args, "vae_sample_strategy", "uniform"))
+    if strategy == "sequential":
+        return list(range(num_items))
+    if strategy == "uniform":
+        return np.linspace(0, len(dataset) - 1, num=num_items, dtype=np.int64).tolist()
+    raise ValueError(f"Unknown VAE sample strategy: {strategy}")
 
 
 def image_metrics(
@@ -229,8 +230,10 @@ def eval_vae_ceiling(
     max_batches: int,
 ) -> Dict[str, float]:
     """Encode/decode GT pixels and measure image metrics."""
+    eval_indices = _vae_eval_indices(dataset, args, max_batches)
+    eval_dataset = torch.utils.data.Subset(dataset, eval_indices)
     loader = torch.utils.data.DataLoader(
-        dataset,
+        eval_dataset,
         batch_size=args.eval_batch_size,
         shuffle=False,
         num_workers=args.num_workers,
@@ -238,7 +241,7 @@ def eval_vae_ceiling(
     )
     acc = MetricAccumulator()
     num_cams = int(args.num_cams)
-    pbar = tqdm(loader, total=min(max_batches, math.ceil(len(dataset) / args.eval_batch_size)), desc="VAE ceiling")
+    pbar = tqdm(loader, total=len(loader), desc="VAE ceiling")
     for batch_idx, batch in enumerate(loader):
         if batch_idx >= max_batches:
             break
@@ -267,6 +270,47 @@ def eval_vae_ceiling(
         m_agent = image_metrics(agent_pred, agent_gt, lpips_model)
         for k, v in m_agent.items():
             acc.update(f"vae_agentview/{k}", v, count=agent_pred.shape[0])
+
+        # Match the training-validation target layout exactly:
+        # index num_history is current, followed by true h1 ... h4.
+        recon_bm = recon_01.reshape(bsz, num_cams, n_frames, *recon_01.shape[2:])
+        gt_bm = gt_01.reshape(bsz, num_cams, n_frames, *gt_01.shape[2:])
+        target_start = int(args.num_history)
+        target_stop = target_start + int(args.num_frames)
+        target_pred = recon_bm[:, :, target_start:target_stop]
+        target_gt = gt_bm[:, :, target_start:target_stop]
+        if target_pred.shape[2] != int(args.num_frames):
+            raise ValueError(
+                f"Expected {args.num_frames} target frames, got {target_pred.shape[2]}"
+            )
+
+        target_metrics = image_metrics(
+            target_pred.flatten(0, 2), target_gt.flatten(0, 2), lpips_model
+        )
+        for k, v in target_metrics.items():
+            acc.update(
+                f"vae_target/{k}",
+                v,
+                count=target_pred.shape[0] * target_pred.shape[1] * target_pred.shape[2],
+            )
+
+        for local_idx in range(target_pred.shape[2]):
+            horizon = "current" if local_idx == 0 else f"h{local_idx}"
+            horizon_pred = target_pred[:, :, local_idx].flatten(0, 1)
+            horizon_gt = target_gt[:, :, local_idx].flatten(0, 1)
+            horizon_metrics = image_metrics(horizon_pred, horizon_gt, lpips_model)
+            for k, v in horizon_metrics.items():
+                acc.update(f"vae_{horizon}/{k}", v, count=horizon_pred.shape[0])
+
+            agent_horizon_metrics = image_metrics(
+                target_pred[:, 0, local_idx], target_gt[:, 0, local_idx], lpips_model
+            )
+            for k, v in agent_horizon_metrics.items():
+                acc.update(
+                    f"vae_{horizon}_agentview/{k}",
+                    v,
+                    count=target_pred.shape[0],
+                )
 
         pbar.update(1)
         pbar.set_postfix({"ssim": f"{m['ssim']:.4f}", "agent": f"{m_agent['ssim']:.4f}"})
@@ -520,12 +564,22 @@ def parse_args() -> argparse.Namespace:
     )
     p.add_argument("--max_samples", type=int, default=None)
     p.add_argument("--episode_cache_size", type=int, default=2)
+    p.add_argument("--seed", type=int, default=1234)
+    p.add_argument(
+        "--vae_sample_strategy",
+        choices=["uniform", "sequential"],
+        default="uniform",
+        help="Select VAE-ceiling windows uniformly across validation or from its beginning.",
+    )
     return p.parse_args()
 
 
 def main() -> None:
     cli = parse_args()
     args = build_args(cli)
+    torch.manual_seed(cli.seed)
+    if torch.cuda.is_available():
+        torch.cuda.manual_seed_all(cli.seed)
     if cli.no_eval_lpips:
         cli.eval_lpips = False
     drop_action_encoder = bool(cli.drop_action_encoder)
@@ -569,6 +623,12 @@ def main() -> None:
 
     dataset = make_val_dataset(args)
     print(f"Val samples: {len(dataset)}")
+    vae_indices = _vae_eval_indices(dataset, args, cli.max_batches)
+    vae_episodes = sorted({_episode_key(dataset.entries[index]) for index in vae_indices})
+    print(
+        f"VAE eval selection: strategy={cli.vae_sample_strategy}, "
+        f"windows={len(vae_indices)}, episodes={len(vae_episodes)}"
+    )
 
     lpips_model = _maybe_lpips(device, cli.eval_lpips)
     results: Dict[str, Any] = {
@@ -583,6 +643,12 @@ def main() -> None:
         "num_inference_steps": args.num_inference_steps,
         "drop_action_encoder": drop_action_encoder,
         "device": str(device),
+        "seed": cli.seed,
+        "ssim_impl": "torchmetrics_fp32_same_as_train_wm",
+        "vae_sample_strategy": cli.vae_sample_strategy,
+        "vae_selected_windows": len(vae_indices),
+        "vae_selected_episode_count": len(vae_episodes),
+        "vae_selected_episodes": vae_episodes,
         "metrics": {},
     }
 
@@ -634,7 +700,10 @@ def main() -> None:
         "h1": "true next frame (Diamond-aligned teacher-forced one-step)",
         "vs_vae": "pred decode vs GT latent decode (same as train_wm val)",
         "vs_raw": "pred decode vs original pixels (Diamond-style)",
-        "vae_ceiling": "encode(raw)->decode vs raw pixels",
+            "vae_ceiling": (
+                "encode(raw)->sample latent->decode vs raw pixels; practical codec "
+                "reference, not a strict bound for pred-decode vs GT-decode training SSIM"
+            ),
     }
 
     # Pretty summary
