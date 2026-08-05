@@ -156,7 +156,10 @@ class CrtlWorld(nn.Module):
         with torch.no_grad():
             for i in range(0, pixels.shape[0], encode_batch_size):
                 chunk = pixels[i : i + encode_batch_size]
-                latent = self.vae.encode(chunk).latent_dist.sample()
+                # Deterministic VAE encoding. Using the posterior mode removes
+                # reconstruction variance from latent sampling and keeps the
+                # same input image mapped to exactly the same latent.
+                latent = self.vae.encode(chunk).latent_dist.mode()
                 latent = latent * self.vae.config.scaling_factor
                 latents.append(latent)
         latents = torch.cat(latents, dim=0)

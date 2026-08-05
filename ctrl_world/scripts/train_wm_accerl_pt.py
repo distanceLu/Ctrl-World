@@ -585,13 +585,24 @@ def _make_dataloaders(
 def _decode_latents(pipeline: Any, latents: torch.Tensor, decode_chunk_size: int) -> torch.Tensor:
     if latents.shape[2] == 3:
         return latents
-    bsz, frame_num = latents.shape[:2]
-    flat = latents.flatten(0, 1)
+    sequence_count, frame_num = latents.shape[:2]
+    # AutoencoderKLTemporalDecoder mixes along time. Never let a decode chunk
+    # cross a camera/sample boundary: flatten complete [N,T] sequences only and
+    # always pass their real T as num_frames.
+    sequences_per_chunk = max(1, int(decode_chunk_size) // int(frame_num))
     decoded = []
-    for i in range(0, flat.shape[0], decode_chunk_size):
-        chunk = flat[i : i + decode_chunk_size] / pipeline.vae.config.scaling_factor
-        decoded.append(pipeline.vae.decode(chunk, num_frames=chunk.shape[0]).sample)
-    return torch.cat(decoded, dim=0).reshape(bsz, frame_num, *decoded[0].shape[1:])
+    for i in range(0, sequence_count, sequences_per_chunk):
+        sequence_chunk = latents[i : i + sequences_per_chunk]
+        flat_chunk = sequence_chunk.flatten(0, 1) / pipeline.vae.config.scaling_factor
+        decoded_chunk = pipeline.vae.decode(flat_chunk, num_frames=frame_num).sample
+        decoded.append(
+            decoded_chunk.reshape(
+                sequence_chunk.shape[0],
+                frame_num,
+                *decoded_chunk.shape[1:],
+            )
+        )
+    return torch.cat(decoded, dim=0)
 
 
 def validate_video_generation_accerl(
