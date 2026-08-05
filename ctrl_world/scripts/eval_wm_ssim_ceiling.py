@@ -69,6 +69,28 @@ def _to_01(x: torch.Tensor) -> torch.Tensor:
     return (x / 2.0 + 0.5).clamp(0.0, 1.0)
 
 
+@torch.no_grad()
+def _decode_latents_imagewise(
+    pipeline: Any,
+    latents: torch.Tensor,
+    decode_chunk_size: int,
+) -> torch.Tensor:
+    """Decode [N,T,C,H,W] with each frame as an independent one-frame video."""
+    sequence_count, frame_num = latents.shape[:2]
+    flat = latents.flatten(0, 1)
+    decoded = []
+    for i in range(0, flat.shape[0], max(1, int(decode_chunk_size))):
+        chunk = flat[i : i + max(1, int(decode_chunk_size))]
+        chunk = chunk / pipeline.vae.config.scaling_factor
+        decoded.append(pipeline.vae.decode(chunk, num_frames=1).sample)
+    decoded_flat = torch.cat(decoded, dim=0)
+    return decoded_flat.reshape(
+        sequence_count,
+        frame_num,
+        *decoded_flat.shape[1:],
+    )
+
+
 class MetricAccumulator:
     def __init__(self) -> None:
         self.sums: Dict[str, float] = defaultdict(float)
@@ -252,7 +274,13 @@ def eval_vae_ceiling(
         latents = model.encode_pixels_to_latents(pixels)  # [B, F, C, M*H, W]
         latents_views = einops.rearrange(latents, "b f c (m h) w -> (b m) f c h w", m=num_cams)
         recon = _decode_latents(model.pipeline, latents_views, args.decode_chunk_size)
+        recon_imagewise = _decode_latents_imagewise(
+            model.pipeline,
+            latents_views,
+            args.decode_chunk_size,
+        )
         recon_01 = _to_01(recon)  # [B*M, F, C, H, W]
+        recon_imagewise_01 = _to_01(recon_imagewise)
         gt_01 = _to_01(
             einops.rearrange(pixels, "b f m c h w -> (b m) f c h w")
         )
@@ -270,6 +298,26 @@ def eval_vae_ceiling(
         m_agent = image_metrics(agent_pred, agent_gt, lpips_model)
         for k, v in m_agent.items():
             acc.update(f"vae_agentview/{k}", v, count=agent_pred.shape[0])
+
+        # Literal single-image encode/decode: no temporal neighbors are visible
+        # to the temporal decoder because every frame uses num_frames=1.
+        imagewise_pred = recon_imagewise_01.flatten(0, 1)
+        imagewise_metrics = image_metrics(imagewise_pred, flat_gt, lpips_model)
+        for k, v in imagewise_metrics.items():
+            acc.update(f"vae_image/{k}", v, count=imagewise_pred.shape[0])
+        imagewise_agent = recon_imagewise_01.reshape(
+            bsz,
+            num_cams,
+            n_frames,
+            *recon_imagewise_01.shape[2:],
+        )[:, 0].flatten(0, 1)
+        imagewise_agent_metrics = image_metrics(imagewise_agent, agent_gt, lpips_model)
+        for k, v in imagewise_agent_metrics.items():
+            acc.update(
+                f"vae_image_agentview/{k}",
+                v,
+                count=imagewise_agent.shape[0],
+            )
 
         # Match the training-validation target layout exactly:
         # index num_history is current, followed by true h1 ... h4.
@@ -645,6 +693,7 @@ def main() -> None:
         "device": str(device),
         "seed": cli.seed,
         "ssim_impl": "torchmetrics_fp32_same_as_train_wm",
+        "vae_latent_mode": "posterior_mode_deterministic",
         "vae_sample_strategy": cli.vae_sample_strategy,
         "vae_selected_windows": len(vae_indices),
         "vae_selected_episode_count": len(vae_episodes),
@@ -700,10 +749,10 @@ def main() -> None:
         "h1": "true next frame (Diamond-aligned teacher-forced one-step)",
         "vs_vae": "pred decode vs GT latent decode (same as train_wm val)",
         "vs_raw": "pred decode vs original pixels (Diamond-style)",
-            "vae_ceiling": (
-                "encode(raw)->sample latent->decode vs raw pixels; practical codec "
-                "reference, not a strict bound for pred-decode vs GT-decode training SSIM"
-            ),
+        "vae_ceiling": (
+            "encode(raw)->posterior mode->decode vs raw pixels; practical codec "
+            "reference, not a strict bound for pred-decode vs GT-decode training SSIM"
+        ),
     }
 
     # Pretty summary
