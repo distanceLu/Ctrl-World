@@ -12,6 +12,7 @@ MPLCONFIGDIR=/tmp/ctrlworld-matplotlib \
     --dataset_dir /mnt/data/lcx3/AcceRL/tests_dsj/dataset_episode \
     --vae_path /mnt/data/lcx3/checkpoint/ctrl_world/svd/svd_model \
     --output_dir /mnt/data/lcx3/Ctrl-World/model_ckpt/vae_decoder_libero/deterministic_full \
+    --decoder_checkpoint /mnt/data/lcx3/Ctrl-World/model_ckpt/vae_decoder_libero/deterministic_full/best_decoder.pt \
     --height 192 \
     --width 320 \
     --num_cams 2 \
@@ -20,7 +21,7 @@ MPLCONFIGDIR=/tmp/ctrlworld-matplotlib \
     --clip_stride 5 \
     --val_ratio 0.1 \
     --split_seed 7 \
-    --train_batch_size 1 \
+    --train_batch_size 4 \
     --gradient_accumulation_steps 2 \
     --num_workers 2 \
     --mixed_precision bf16 \
