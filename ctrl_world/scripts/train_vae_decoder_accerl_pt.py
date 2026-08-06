@@ -195,6 +195,20 @@ class DecoderFineTuner(nn.Module):
         return reconstructions, decode_targets, sequence_count, num_frames
 
 
+def _load_decoder_checkpoint(decoder: nn.Module, checkpoint_path: str) -> Dict[str, Any]:
+    """Load a decoder-only checkpoint produced by this training script."""
+    path = Path(checkpoint_path)
+    if not path.is_file():
+        raise FileNotFoundError(f"Decoder checkpoint not found: {path}")
+    payload = torch.load(path, map_location="cpu", weights_only=False)
+    if not isinstance(payload, dict) or "decoder" not in payload:
+        raise ValueError(
+            f"{path} is not a decoder checkpoint: expected a dictionary with key 'decoder'"
+        )
+    decoder.load_state_dict(payload["decoder"], strict=True)
+    return payload
+
+
 def _ssim_per_image(pred_01: torch.Tensor, target_01: torch.Tensor) -> torch.Tensor:
     with torch.autocast(device_type=pred_01.device.type, enabled=False):
         return structural_similarity_index_measure(
@@ -341,6 +355,7 @@ def _save_decoder(
         "decoder": {key: value.detach().cpu() for key, value in unwrapped.vae.decoder.state_dict().items()},
         "global_step": global_step,
         "vae_path": args.vae_path,
+        "init_decoder_checkpoint": args.decoder_checkpoint,
         "latent_mode": args.latent_mode,
         "metrics": metrics or {},
     }
@@ -352,6 +367,14 @@ def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--dataset_dir", required=True)
     parser.add_argument("--vae_path", required=True, help="SVD model root containing vae/")
+    parser.add_argument(
+        "--decoder_checkpoint",
+        default=None,
+        help=(
+            "Optional decoder-only .pt checkpoint used to initialize this run. "
+            "Optimizer, scheduler and step counters start fresh."
+        ),
+    )
     parser.add_argument("--output_dir", default=None)
     parser.add_argument("--height", type=int, default=192)
     parser.add_argument("--width", type=int, default=320)
@@ -465,6 +488,12 @@ def main() -> None:
     )
 
     model = DecoderFineTuner(args.vae_path, args.train_scope, args.gradient_checkpointing)
+    source_checkpoint: Dict[str, Any] | None = None
+    if args.decoder_checkpoint is not None:
+        source_checkpoint = _load_decoder_checkpoint(
+            model.vae.decoder,
+            args.decoder_checkpoint,
+        )
     decoder = model.vae.decoder
     head_modules = [decoder.conv_norm_out, decoder.conv_out, decoder.time_conv_out]
     head_ids = {id(parameter) for module in head_modules for parameter in module.parameters()}
@@ -482,8 +511,11 @@ def main() -> None:
     )
     scheduler = get_cosine_schedule_with_warmup(
         optimizer,
-        num_warmup_steps=args.warmup_steps,
-        num_training_steps=args.max_train_steps,
+        # Accelerate advances a prepared scheduler once per process when the
+        # dataloader is sharded. Compensate so one logged global step still
+        # corresponds to one intended scheduler step under multi-GPU DDP.
+        num_warmup_steps=args.warmup_steps * accelerator.num_processes,
+        num_training_steps=args.max_train_steps * accelerator.num_processes,
     )
     model, optimizer, train_loader, val_loader, scheduler = accelerator.prepare(
         model,
@@ -498,10 +530,24 @@ def main() -> None:
         trainable = sum(p.numel() for p in accelerator.unwrap_model(model).parameters() if p.requires_grad)
         print(f"Train clips: {len(train_dataset)}, val clips: {len(val_dataset)}")
         print(f"Trainable decoder parameters: {trainable:,}")
+        if source_checkpoint is not None:
+            print(
+                "Initialized decoder from "
+                f"{args.decoder_checkpoint} "
+                f"(source global_step={source_checkpoint.get('global_step', 'unknown')}, "
+                f"source metrics={source_checkpoint.get('metrics', {})})"
+            )
+            print("Optimizer, scheduler and stage global_step start from zero.")
         print(f"Output dir: {output_dir}")
 
     global_step = 0
     best_ssim = -math.inf
+    if source_checkpoint is not None:
+        source_metrics = source_checkpoint.get("metrics", {})
+        if "val/ssim" in source_metrics:
+            # Only call a stage-2 checkpoint "best" if it actually improves
+            # over the checkpoint used to initialize this run.
+            best_ssim = float(source_metrics["val/ssim"])
     progress = tqdm(
         total=args.max_train_steps,
         disable=not accelerator.is_local_main_process,
