@@ -6,7 +6,9 @@ example(从libero state 开始训练 重新训练action encoder)
 CUDA_VISIBLE_DEVICES=0,1,2,3 accelerate launch --num_processes 4 scripts/train_wm_accerl_pt.py --accerl_dataset_dir /mnt/data/lcx3/AcceRL/tests_dsj/dataset_episode --svd_model_path /mnt/data/lcx3/checkpoint/ctrl_world/svd/svd_model --clip_model_path /mnt/data/lcx3/checkpoint/ctrl_world/clip/clip_model --ckpt_path /mnt/data/lcx3/Ctrl-World/model_ckpt/libero_spatial/2026-07-03T16-55-44_libero_spatial/checkpoint-100000.pt --drop_action_encoder --condition_mode action --num_cams 2 --num_history 6 --num_frames 5 --height 192 --width 320 --skip_choices 1 --skip_his_multiplier 1 --skip_his_zero_prob 0 --train_batch_size 2 --learning_rate 1e-6 --max_train_steps 10000 --checkpointing_steps 2000 --validation_steps 1000 --tag delta_action_retrain_encoder
 '''
 '''
-CUDA_VISIBLE_DEVICES=1,2 \
+加载微调过的vae decoder
+CUDA_VISIBLE_DEVICES=0,1 \
+  MPLCONFIGDIR=/tmp/ctrlworld-matplotlib \
   accelerate launch \
     --num_processes 2 \
     --main_process_port 29517 \
@@ -15,6 +17,7 @@ CUDA_VISIBLE_DEVICES=1,2 \
     --svd_model_path /mnt/data/lcx3/checkpoint/ctrl_world/svd/svd_model \
     --clip_model_path /mnt/data/lcx3/checkpoint/ctrl_world/clip/clip_model \
     --ckpt_path /mnt/data/lcx3/Ctrl-World/model_ckpt/libero_spatial/2026-07-03T16-55-44_libero_spatial/checkpoint-100000.pt \
+    --vae_decoder_checkpoint /mnt/data/lcx3/Ctrl-World/model_ckpt/vae_decoder_libero/deterministic_full/best_decoder.pt \
     --drop_action_encoder \
     --condition_mode action \
     --normalize_condition bounds \
@@ -29,22 +32,22 @@ CUDA_VISIBLE_DEVICES=1,2 \
     --skip_his_zero_prob 0 \
     --val_ratio 0.1 \
     --split_seed 7 \
-    --train_batch_size 2 \
-    --gradient_accumulation_steps 2 \
+    --train_batch_size 4 \
+    --gradient_accumulation_steps 1 \
     --num_workers 2 \
-    --episode_cache_size 2 \
+    --episode_cache_size 1 \
     --mixed_precision bf16 \
     --learning_rate 1e-6 \
     --max_train_steps 100000 \
     --log_steps 100 \
     --validation_steps 2000 \
-    --validation_loss_batches 20 \
+    --validation_loss_batches 10 \
     --video_num 1 \
     --checkpointing_steps 10000 \
     --save_best_val_checkpoint \
     --eval_metrics ssim,lpips,psnr \
     --log_backend tensorboard \
-    --tag libero_vla_delta_retrain_full
+    --tag libero_spatial
 '''
 """
 Train Ctrl-World directly from AcceRL LIBERO rollout .pt episodes.
@@ -207,7 +210,7 @@ class AcceRLCtrlWorld(CrtlWorld):
 
         batch_size, num_frames, num_cams, channels, height, width = pixels.shape
         flat_views = pixels.reshape(batch_size * num_frames * num_cams, 1, channels, height, width)
-        flat_latents = super().encode_pixels_to_latents(flat_views)[:, 0]
+        flat_latents = super().encode_pixels_to_latents(flat_views)[:, 0]#这里是变成了float16
         view_latents = flat_latents.reshape(
             batch_size,
             num_frames,
@@ -464,6 +467,16 @@ def _load_checkpoint_flexible(
             f"unexpected={list(unexpected)[:12]}. "
             "Pass --allow_partial_checkpoint only if this mismatch is intentional."
         )
+
+
+def _load_vae_decoder_checkpoint(model: CrtlWorld, checkpoint_path: Optional[str]) -> None:
+    if checkpoint_path is None:
+        return
+    print(f"Loading VAE decoder checkpoint from {checkpoint_path}")
+    payload = torch.load(checkpoint_path, map_location="cpu", weights_only=False)
+    if not isinstance(payload, dict) or "decoder" not in payload:
+        raise ValueError(f"{checkpoint_path} is not a decoder checkpoint with key 'decoder'.")
+    model.vae.decoder.load_state_dict(payload["decoder"], strict=True)
 
 
 def _load_norm_stats(path: str, condition_mode: str) -> Dict[str, np.ndarray]:
@@ -738,13 +751,14 @@ def main(args: Any) -> None:
         project_dir=args.output_dir,
     )
 
-    model = AcceRLCtrlWorld(args)
+    model = AcceRLCtrlWorld(args)#到这里全是float32
     _load_checkpoint_flexible(
         model,
         args.ckpt_path,
         args.drop_action_encoder,
         args.allow_partial_checkpoint,
     )
+    _load_vae_decoder_checkpoint(model, args.vae_decoder_checkpoint)
     model.to(accelerator.device)
     model.train()
     trainable_parameters = [parameter for parameter in model.parameters() if parameter.requires_grad]
@@ -945,6 +959,7 @@ def parse_args() -> Any:
     parser.add_argument("--svd_model_path", type=str, default=None)
     parser.add_argument("--clip_model_path", type=str, default=None)
     parser.add_argument("--ckpt_path", type=str, default=None)
+    parser.add_argument("--vae_decoder_checkpoint", type=str, default=None)
     parser.add_argument("--num_cams", type=int, default=2)
     parser.add_argument("--height", type=int, default=192)
     parser.add_argument("--width", type=int, default=320)

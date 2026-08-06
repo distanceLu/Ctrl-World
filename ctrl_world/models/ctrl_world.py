@@ -169,7 +169,7 @@ class CrtlWorld(nn.Module):
         if 'latent' in batch:
             latents = batch['latent'] # (B, 16, 4, 32, 32)
         else:
-            latents = self.encode_pixels_to_latents(batch['pixel'])
+            latents = self.encode_pixels_to_latents(batch['pixel'])#这里是float16
         texts = batch['text']
         dtype = self.unet.dtype
         device = self.unet.device
@@ -196,7 +196,7 @@ class CrtlWorld(nn.Module):
         action = batch['action'] # (B, f, 7)
         action = action.to(device)
         action_hidden = self.action_encoder(action, texts, self.tokenizer, self.text_encoder, frame_level_cond=self.args.frame_level_cond) # (B, f, 1024)
-
+        #上面的action_hidden是float16
         # for classifier-free guidance, with 5% probability, set action_hidden to 0
         uncond_hidden_states = torch.zeros_like(action_hidden)
         text_mask = (torch.rand(action_hidden.shape[0], device=device)>0.05).unsqueeze(1).unsqueeze(2)
@@ -226,7 +226,7 @@ class CrtlWorld(nn.Module):
         added_time_ids = added_time_ids.to(device)
 
         # forward unet
-        loss = 0
+        loss = 0#下面model_pred是float16
         model_pred = self.unet(input_latents, c_noise, encoder_hidden_states=action_hidden, added_time_ids=added_time_ids,frame_level_cond=self.args.frame_level_cond).sample
         predict_x0 = c_out * model_pred + c_skip * noisy_latents 
 
