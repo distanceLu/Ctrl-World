@@ -13,7 +13,7 @@ CUDA_VISIBLE_DEVICES=2,3 \
     --num_processes 2 \
     --main_process_port 29517 \
     --module ctrl_world.scripts.train_wm_accerl_pt \
-    --accerl_dataset_dir /mnt/data/lcx3/AcceRL/tests_dsj/dataset_episode \
+    --accerl_dataset_dir /mnt/data/lcx3/AcceRL/test/dataset_episode \
     --svd_model_path /mnt/data/lcx3/checkpoint/ctrl_world/svd/svd_model \
     --clip_model_path /mnt/data/lcx3/checkpoint/ctrl_world/clip/clip_model \
     --ckpt_path /mnt/data/lcx3/Ctrl-World/model_ckpt/libero_spatial/2026-07-03T16-55-44_libero_spatial/checkpoint-100000.pt \
