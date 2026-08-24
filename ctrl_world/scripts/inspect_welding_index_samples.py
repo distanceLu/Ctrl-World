@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-python scripts/inspect_welding_index_samples.py \
+python -m ctrl_world.scripts.inspect_welding_index_samples \
   --index-jsonl /cpfs01/lcx_workspace/data/ctrl_world/welding_index2/online_index_train.jsonl \
   --data-stat-path /cpfs01/lcx_workspace/data/ctrl_world/welding_index2/stat.json \
   --mode train \

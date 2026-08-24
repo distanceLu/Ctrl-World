@@ -3,16 +3,16 @@ from __future__ import annotations
 
 '''
 example(从libero state 开始训练 重新训练action encoder)
-CUDA_VISIBLE_DEVICES=0,1,2,3 accelerate launch --num_processes 4 scripts/train_wm_accerl_pt.py --accerl_dataset_dir /mnt/data/lcx3/AcceRL/tests_dsj/dataset_episode --svd_model_path /mnt/data/lcx3/checkpoint/ctrl_world/svd/svd_model --clip_model_path /mnt/data/lcx3/checkpoint/ctrl_world/clip/clip_model --ckpt_path /mnt/data/lcx3/Ctrl-World/model_ckpt/libero_spatial/2026-07-03T16-55-44_libero_spatial/checkpoint-100000.pt --drop_action_encoder --condition_mode action --num_cams 2 --num_history 6 --num_frames 5 --height 192 --width 320 --skip_choices 1 --skip_his_multiplier 1 --skip_his_zero_prob 0 --train_batch_size 2 --learning_rate 1e-6 --max_train_steps 10000 --checkpointing_steps 2000 --validation_steps 1000 --tag delta_action_retrain_encoder
+CUDA_VISIBLE_DEVICES=0,1,2,3 accelerate launch --num_processes 4 --module ctrl_world.scripts.train_wm_accerl_pt --accerl_dataset_dir /mnt/data/lcx3/AcceRL/tests_dsj/dataset_episode --svd_model_path /mnt/data/lcx3/checkpoint/ctrl_world/svd/svd_model --clip_model_path /mnt/data/lcx3/checkpoint/ctrl_world/clip/clip_model --ckpt_path /mnt/data/lcx3/Ctrl-World/model_ckpt/libero_spatial/2026-07-03T16-55-44_libero_spatial/checkpoint-100000.pt --drop_action_encoder --condition_mode action --num_cams 2 --num_history 6 --num_frames 5 --height 192 --width 320 --skip_choices 1 --skip_his_multiplier 1 --skip_his_zero_prob 0 --train_batch_size 2 --learning_rate 1e-6 --max_train_steps 10000 --checkpointing_steps 2000 --validation_steps 1000 --tag delta_action_retrain_encoder
 '''
 '''
 加载微调过的vae decoder
-CUDA_VISIBLE_DEVICES=0,1 \
+CUDA_VISIBLE_DEVICES=2,3 \
   MPLCONFIGDIR=/tmp/ctrlworld-matplotlib \
   accelerate launch \
     --num_processes 2 \
     --main_process_port 29517 \
-    scripts/train_wm_accerl_pt.py \
+    --module ctrl_world.scripts.train_wm_accerl_pt \
     --accerl_dataset_dir /mnt/data/lcx3/AcceRL/tests_dsj/dataset_episode \
     --svd_model_path /mnt/data/lcx3/checkpoint/ctrl_world/svd/svd_model \
     --clip_model_path /mnt/data/lcx3/checkpoint/ctrl_world/clip/clip_model \
@@ -51,7 +51,7 @@ CUDA_VISIBLE_DEVICES=0,1 \
 '''
 '''
 用上次一最好的模型加载微调过的decoder
-MPLCONFIGDIR=/tmp/ctrlworld-matplotlib CUDA_VISIBLE_DEVICES=2,3 accelerate launch --num_processes 2 --main_process_port 29517 ctrl_world/scripts/train_wm_accerl_pt.py --accerl_dataset_dir /mnt/data/lcx3/AcceRL/test/dataset_episode --svd_model_path /mnt/data/lcx3/checkpoint/ctrl_world/svd/svd_model --clip_model_path /mnt/data/lcx3/checkpoint/ctrl_world/clip/clip_model --ckpt_path /mnt/data/lcx3/Ctrl-World/model_ckpt/libero_spatial/2026-07-21T16-40-56_libero_vla_delta_finetune/best_val_loss.pt --vae_decoder_checkpoint /mnt/data/lcx3/Ctrl-World/model_ckpt/vae_decoder_libero/deterministic_full_stage2/best_decoder.pt --keep_action_encoder --condition_mode action --normalize_condition bounds --stat_output_path /mnt/data/lcx3/Ctrl-World/model_ckpt/libero_spatial/2026-07-21T16-40-56_libero_vla_delta_finetune/condition_stat.json --num_cams 2 --height 192 --width 320 --num_history 6 --num_frames 5 --down_sample 1 --skip_choices 1 --skip_his_multiplier 1 --skip_his_zero_prob 0 --val_ratio 0.1 --split_seed 7 --train_batch_size 4 --gradient_accumulation_steps 1 --num_workers 2 --episode_cache_size 1 --mixed_precision bf16 --learning_rate 5e-7 --max_train_steps 50000 --log_steps 100 --validation_steps 1000 --validation_loss_batches 10 --video_num 1 --checkpointing_steps 1000 --save_best_val_checkpoint --eval_metrics ssim,lpips,psnr --log_backend tensorboard --tag libero_spatial
+MPLCONFIGDIR=/tmp/ctrlworld-matplotlib CUDA_VISIBLE_DEVICES=2,3 accelerate launch --num_processes 2 --main_process_port 29517 --module ctrl_world.scripts.train_wm_accerl_pt --accerl_dataset_dir /mnt/data/lcx3/AcceRL/test/dataset_episode --svd_model_path /mnt/data/lcx3/checkpoint/ctrl_world/svd/svd_model --clip_model_path /mnt/data/lcx3/checkpoint/ctrl_world/clip/clip_model --ckpt_path /mnt/data/lcx3/Ctrl-World/model_ckpt/libero_spatial/2026-07-21T16-40-56_libero_vla_delta_finetune/best_val_loss.pt --vae_decoder_checkpoint /mnt/data/lcx3/Ctrl-World/model_ckpt/vae_decoder_libero/deterministic_full_stage2/best_decoder.pt --keep_action_encoder --condition_mode action --normalize_condition bounds --stat_output_path /mnt/data/lcx3/Ctrl-World/model_ckpt/libero_spatial/2026-07-21T16-40-56_libero_vla_delta_finetune/condition_stat.json --num_cams 2 --height 192 --width 320 --num_history 6 --num_frames 5 --down_sample 1 --skip_choices 1 --skip_his_multiplier 1 --skip_his_zero_prob 0 --val_ratio 0.1 --split_seed 7 --train_batch_size 4 --gradient_accumulation_steps 1 --num_workers 2 --episode_cache_size 1 --mixed_precision bf16 --learning_rate 5e-7 --max_train_steps 50000 --log_steps 100 --validation_steps 1000 --validation_loss_batches 10 --video_num 1 --checkpointing_steps 1000 --save_best_val_checkpoint --eval_metrics ssim,lpips,psnr --log_backend tensorboard --tag libero_spatial
 '''
 """
 Train Ctrl-World directly from AcceRL LIBERO rollout .pt episodes.
@@ -133,6 +133,10 @@ def _load_metadata_entries(dataset_dir: Path) -> List[Dict[str, Any]]:
         path = Path(entry["path"])
         if not path.is_absolute():
             path = dataset_dir / path
+        elif not path.exists():
+            relocated_path = dataset_dir / path.name
+            if relocated_path.exists():
+                path = relocated_path
         resolved.append({**entry, "path": str(path)})
     return resolved
 

@@ -9,7 +9,7 @@
 - 训练命令若未传入 `--num_history` / `--num_frames`，则使用 `config.py` 中的默认值：
   - `num_history = 6`
   - `num_frames = 5`
-- `scripts/train_wm.py` 的 CLI **没有**暴露 `num_history`、`num_frames`；要改需编辑 `config.py`（或自行扩展 ArgumentParser）。
+- `ctrl_world/scripts/train_wm.py` 的 CLI 已暴露 `num_history`、`num_frames`，可直接通过命令行覆盖。
 
 ---
 
@@ -83,7 +83,7 @@ num_history + num_frames  （默认 6 + 5 = 11）
 
 是的，存在两层“跳帧”：
 
-- **转换脚本锚点层**（`scripts/convert_libero_spatial_to_ctrlworld.py`）  
+- **转换脚本锚点层**（`ctrl_world/scripts/convert_libero_spatial_to_ctrlworld.py`）
   `train_sample.json` / `val_sample.json` 里的 `frame_ids` 按 `range(0, video_length, sample_stride)` 生成。  
   因此当 `sample_stride > 1` 时，候选 `frame_now` 本身就是稀疏采样的。
 
@@ -140,7 +140,7 @@ Rollout 中 6 个「历史」**不一定是时间上连续的最近 6 帧**，�
 
 ### 7.5.1 索引输出格式（anchor v1）
 
-`scripts/build_welding_online_index.py` 现在输出：
+`ctrl_world/scripts/build_welding_online_index.py` 现在输出：
 
 ```text
 <output-root>/
@@ -187,7 +187,7 @@ val 模式下若 `welding_deterministic_val_skip=True`（默认），固定 `ski
 | `welding_skip_his_zero_prob` | `0.15` | 历史段塌缩为重复帧的概率 |
 | `welding_deterministic_val_skip` | `True` | val 是否走确定性采样 |
 
-`scripts/train_wm.py` CLI 同步暴露 `--welding_skip_choices "1,2"` / `--welding_skip_his_multiplier 4` / `--welding_skip_his_zero_prob 0.15` / `--welding_deterministic_val_skip true|false`。`scripts/train_welding_online.sh` 默认不传入，继承 config 默认。
+`ctrl_world/scripts/train_wm.py` CLI 同步暴露 `--welding_skip_choices "1,2"` / `--welding_skip_his_multiplier 4` / `--welding_skip_his_zero_prob 0.15` / `--welding_deterministic_val_skip true|false`。
 
 ### 7.5.4 仍待处理的遗留项（不在本次实现）
 
@@ -195,7 +195,7 @@ val 模式下若 `welding_deterministic_val_skip=True`（默认），固定 `ski
 |------|------|
 | 动作语义不一致 | 预训练 action = `cartesian_pos(6) + gripper(1)`（位姿状态）；焊接当前写的是 `control_speed.csv` 的 6 维速度命令均值 + 1 维 padding。预训练 `action_encoder` 学到的是位姿分布，velocity 直接喂入会偏离训练分布，迁移效果受限。后续需在 session 元数据里补 EE pose / TCP 位姿，或对速度做积分。 |
 | stat.json 不可比 | 当前 `state_01 / state_99` 是基于速度分布算的，与预训练归一化区间不一致；只要动作语义不改，归一化层就必须重学。 |
-| rollout `num_history*4` 硬编码 | `scripts/rollout_replay_traj.py` 等里 history buffer 长度按 `num_history*4` 占位、`history_idx` 写死，改 `num_history` 需联动检查。 |
+| rollout `num_history*4` 硬编码 | `ctrl_world/scripts/rollout_replay_traj.py` 等里 history buffer 长度按 `num_history*4` 占位、`history_idx` 写死，改 `num_history` 需联动检查。 |
 | 旧 11 帧窗口 JSONL 不兼容 | 必须重新跑 `build_welding_online_index.sh` 才能用新 dataset。 |
 
 ---
@@ -208,11 +208,11 @@ val 模式下若 `welding_deterministic_val_skip=True`（默认），固定 `ski
 | 视频帧与 `action` 构造 | `dataset/dataset_droid_exp33.py` |
 | 训练 forward、当前帧条件、loss 切片 | `models/ctrl_world.py` |
 | 推理 pipeline、history 与 latents 拼接 | `models/pipeline_ctrl_world.py` |
-| 验证视频切分 | `scripts/train_wm.py`（`validate_video_generation`） |
-| Rollout 窗口与 `history_idx` | `scripts/rollout_interact_pi.py`、`scripts/rollout_replay_traj.py` 等 |
-| 焊接 session 元数据/anchor 索引 | `scripts/build_welding_online_index.py`、`scripts/_welding_index_common.py` |
+| 验证视频切分 | `ctrl_world/scripts/train_wm.py`（`validate_video_generation`） |
+| Rollout 窗口与 `history_idx` | `ctrl_world/scripts/rollout_interact_pi.py`、`ctrl_world/scripts/rollout_replay_traj.py` 等 |
+| 焊接 session 元数据/anchor 索引 | `ctrl_world/scripts/build_welding_online_index.py`、`ctrl_world/scripts/_welding_index_common.py` |
 | 焊接训练数据集（跳帧采样） | `dataset/dataset_welding_online.py` |
-| 焊接跳帧开关 | `config.py:welding_skip_*`、`scripts/train_wm.py` CLI |
+| 焊接跳帧开关 | `config.py:welding_skip_*`、`ctrl_world/scripts/train_wm.py` CLI |
 
 ---
 

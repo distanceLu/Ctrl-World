@@ -16,3 +16,4 @@ include = ["ctrl_world*"]
 
 [tool.setuptools.package-data]
 "ctrl_world.models.action_adapter" = ["*.pth"]
+"ctrl_world.scripts" = ["*.sh"]

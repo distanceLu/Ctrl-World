@@ -1,5 +1,10 @@
 # from diffusers import StableVideoDiffusionPipeline
 import sys, os
+from pathlib import Path
+
+if __package__ in {None, ""}:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+
 from ctrl_world.models.pipeline_stable_video_diffusion import StableVideoDiffusionPipeline
 from ctrl_world.models.pipeline_ctrl_world import CtrlWorldDiffusionPipeline
 from ctrl_world.models.unet_spatio_temporal_condition import UNetSpatioTemporalConditionModel
@@ -641,6 +646,15 @@ if __name__ == "__main__":
     parser.add_argument('--dataset_names', type=str, default=None)
     parser.add_argument('--dataset_cfgs', type=str, default=None)
     parser.add_argument('--num_cams', type=int, default=None)
+    parser.add_argument('--num_history', type=int, default=None)
+    parser.add_argument('--num_frames', type=int, default=None)
+    parser.add_argument('--action_dim', type=int, default=None)
+    parser.add_argument(
+        '--fps',
+        type=int,
+        default=None,
+        help='Video FPS conditioning value; use the converted dataset summary as guidance.',
+    )
     parser.add_argument('--num_workers', type=int, default=None)
     parser.add_argument('--max_bad_sample_retries', type=int, default=None)
     parser.add_argument(

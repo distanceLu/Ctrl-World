@@ -1,6 +1,6 @@
 """Online welding dataset with official Ctrl-World skip-frame sampling.
 
-Index records produced by `scripts/build_welding_online_index.py` are thin:
+Index records produced by `ctrl_world/scripts/build_welding_online_index.py` are thin:
 each record points at a per-session metadata json (frame timestamps, frame
 names, per-frame actions) and an `anchor_idx`. At training time this dataset
 builds the history+future index list around the anchor using the same logic

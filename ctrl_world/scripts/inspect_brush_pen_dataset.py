@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Inspect converted Brush Pen alignment, actions, and latent tensors."""
 
+# This module lives with the other executable tools under ``ctrl_world.scripts``.
+
 from __future__ import annotations
 
 import argparse

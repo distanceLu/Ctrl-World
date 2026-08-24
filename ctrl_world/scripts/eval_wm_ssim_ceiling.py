@@ -27,7 +27,7 @@ import torch
 import torch.nn.functional as F
 from tqdm.auto import tqdm
 
-# Allow `python scripts/eval_wm_ssim_ceiling.py` from ctrl_world/
+# Allow direct execution from the repository checkout.
 ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))

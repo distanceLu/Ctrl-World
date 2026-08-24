@@ -9,7 +9,7 @@ repeated paper-camera matches reuse the same latent.
 
 Execution example:
 
-CUDA_VISIBLE_DEVICES=4 python scripts/convert_brush_pen_to_ctrlworld.py \
+CUDA_VISIBLE_DEVICES=4 python -m ctrl_world.scripts.convert_brush_pen_to_ctrlworld \
   --src-root /mnt/data/lcx/data/brush/cut-copybook/ \
   --dataset-root /mnt/data/lcx/data/brush/cut-copybook/ctrlworld_dataset \
   --meta-root /mnt/data/lcx/data/brush/cut-copybook/ctrlworld_meta \

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-PROJECT_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+PROJECT_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 
 CONDA_ENV="${CONDA_ENV:-/mnt/data/lcx/envs/lcx-ctrl-world}"
 CKPT_PATH="${CKPT_PATH:-/mnt/data/lcx/Ctrl-World/model_ckpt/brush_pen/2026-07-24T19-52-22_brush_pen/checkpoint-20000.pt}"
@@ -34,7 +34,7 @@ source "$(conda info --base)/etc/profile.d/conda.sh"
 conda activate "${CONDA_ENV}"
 
 cd "${PROJECT_ROOT}"
-CUDA_VISIBLE_DEVICES="${CUDA_VISIBLE_DEVICES}" python scripts/rollout_replay_traj.py \
+CUDA_VISIBLE_DEVICES="${CUDA_VISIBLE_DEVICES}" python -m ctrl_world.scripts.rollout_replay_traj \
   --ckpt_path "${CKPT_PATH}" \
   --svd_model_path "${SVD_MODEL_PATH}" \
   --clip_model_path "${CLIP_MODEL_PATH}" \

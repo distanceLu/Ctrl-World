@@ -42,7 +42,7 @@ pip install -r requirements.txt
 将记录的真实动作序列喂给世界模型，自回归生成视频，输出 GT 与预测的对比视频。
 
 ```bash
-CUDA_VISIBLE_DEVICES=0 python scripts/rollout_replay_traj.py \
+CUDA_VISIBLE_DEVICES=0 python -m ctrl_world.scripts.rollout_replay_traj \
   --dataset_root_path dataset_example \
   --dataset_meta_info_path dataset_meta_info \
   --dataset_names droid_subset \
@@ -56,7 +56,7 @@ CUDA_VISIBLE_DEVICES=0 python scripts/rollout_replay_traj.py \
 通过键盘指令控制世界模型中的机器人。可用指令：`{ l左 r右 f前 b后 u上 d下 o开夹爪 c关夹爪 }`。
 
 ```bash
-CUDA_VISIBLE_DEVICES=0 python scripts/rollout_key_board.py \
+CUDA_VISIBLE_DEVICES=0 python -m ctrl_world.scripts.rollout_key_board \
   --dataset_root_path dataset_example \
   --dataset_meta_info_path dataset_meta_info \
   --dataset_names droid_subset \
@@ -70,7 +70,7 @@ CUDA_VISIBLE_DEVICES=0 python scripts/rollout_key_board.py \
 策略闭环 rollout：π₀.₅ 输出动作 → 世界模型生成下一帧 → 策略再观察 → 循环。
 
 ```bash
-CUDA_VISIBLE_DEVICES=0 XLA_PYTHON_CLIENT_MEM_FRACTION=0.4 python scripts/rollout_interact_pi.py \
+CUDA_VISIBLE_DEVICES=0 XLA_PYTHON_CLIENT_MEM_FRACTION=0.4 python -m ctrl_world.scripts.rollout_interact_pi \
   --dataset_root_path dataset_example \
   --dataset_meta_info_path dataset_meta_info \
   --dataset_names droid_subset \
@@ -84,7 +84,7 @@ CUDA_VISIBLE_DEVICES=0 XLA_PYTHON_CLIENT_MEM_FRACTION=0.4 python scripts/rollout
 指定验证轨迹和起始帧，重放动作并生成对比视频。
 
 ```bash
-CUDA_VISIBLE_DEVICES=4 python scripts/rollout_replay_traj.py \
+CUDA_VISIBLE_DEVICES=4 python -m ctrl_world.scripts.rollout_replay_traj \
   --ckpt_path ${后训练权重路径} \
   --svd_model_path ${SVD路径} --clip_model_path ${CLIP路径} \
   --dataset_root_path ${dataset_example路径} \
@@ -114,14 +114,14 @@ python dataset_meta_info/create_meta_info.py \
 ```bash
 # 小批量子集测试
 CUDA_VISIBLE_DEVICES=0,1,2,3 WANDB_MODE=offline accelerate launch --main_process_port 29501 \
-  scripts/train_wm.py \
+  --module ctrl_world.scripts.train_wm \
   --dataset_root_path dataset_example --dataset_meta_info_path dataset_meta_info \
   --dataset_names droid_subset \
   --svd_model_path ${SVD路径} --clip_model_path ${CLIP路径} \
   --ckpt_path ${Ctrl-World权重路径}
 
 # 全量数据训练
-accelerate launch --main_process_port 29501 scripts/train_wm.py \
+accelerate launch --main_process_port 29501 --module ctrl_world.scripts.train_wm \
   --dataset_root_path dataset_example --dataset_meta_info_path dataset_meta_info \
   --dataset_names droid \
   --svd_model_path ${SVD路径} --clip_model_path ${CLIP路径}
@@ -132,7 +132,7 @@ accelerate launch --main_process_port 29501 scripts/train_wm.py \
 将 LIBERO HDF5 转为 Ctrl-World 格式（VAE latent + 标注 + 归一化统计量）。
 
 ```bash
-CUDA_VISIBLE_DEVICES=7 python scripts/convert_libero_spatial_to_ctrlworld.py \
+CUDA_VISIBLE_DEVICES=7 python -m ctrl_world.scripts.convert_libero_spatial_to_ctrlworld \
   --src-root ${LIBERO_HDF5路径} \
   --dataset-root ${dataset_example}/libero \
   --meta-root ${meta_info路径} \
@@ -143,7 +143,7 @@ CUDA_VISIBLE_DEVICES=7 python scripts/convert_libero_spatial_to_ctrlworld.py \
 ```
 eg. 
 ```bash
-CUDA_VISIBLE_DEVICES=7 python scripts/convert_libero_spatial_to_ctrlworld.py \
+CUDA_VISIBLE_DEVICES=7 python -m ctrl_world.scripts.convert_libero_spatial_to_ctrlworld \
   --src-root /mnt/data/lcx3/dataset/libero_object/ \
   --dataset-root /mnt/data/lcx3/dataset/dataset_example_libero/ \
   --meta-root /mnt/data/lcx3/dataset/dateset_meta_info/ \
@@ -158,7 +158,7 @@ CUDA_VISIBLE_DEVICES=7 python scripts/convert_libero_spatial_to_ctrlworld.py \
 
 ```bash
 CUDA_VISIBLE_DEVICES=4,5,6,7 WANDB_MODE=offline accelerate launch --main_process_port 29500 \
-  scripts/train_wm.py \
+  --module ctrl_world.scripts.train_wm \
   --dataset_root_path /mnt/data/lcx3/dataset/dataset_example_libero --dataset_meta_info_path /mnt/data/lcx3/dataset/dateset_meta_info \
   --dataset_names spatial --dataset_cfgs spatial \
   --num_cams 2 --down_sample 1 \
@@ -172,7 +172,7 @@ CUDA_VISIBLE_DEVICES=4,5,6,7 WANDB_MODE=offline accelerate launch --main_process
 
 ```bash
 CUDA_VISIBLE_DEVICES=4,5,6,7 WANDB_MODE=offline accelerate launch --main_process_port 0 \
-  scripts/train_wm.py \
+  --module ctrl_world.scripts.train_wm \
   --dataset_root_path dataset_example/libero --dataset_meta_info_path dataset_meta_info \
   --dataset_names object --dataset_cfgs object \
   --num_cams 2 --down_sample 1 \
