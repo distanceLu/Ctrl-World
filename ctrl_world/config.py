@@ -96,7 +96,7 @@ class wm_args:
     z_min_dict = {'pickplace':0.23}
     ##############################################################################
     policy_type = 'pi05' # choose from ['pi05', 'pi0', 'pi0fast']
-    action_adapter = 'models/action_adapter/model2_15_9.pth' # adapat action from joint vel to cartesian pose
+    action_adapter = 'ctrl_world/models/action_adapter/model2_15_9.pth' # adapat action from joint vel to cartesian pose
     pred_step = 5 # predict 5 steps (1s) action each time
     policy_skip_step = 2 # horizon = (pred_step-1) * policy_skip_step
     interact_num = 12 # number of interactions (each interaction contains pred_step steps)
