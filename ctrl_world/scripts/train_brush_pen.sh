@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-PROJECT_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+PROJECT_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 CONDA_ENV="${CONDA_ENV:-/mnt/data/lcx/envs/lcx-ctrl-world}"
 DATASET_ROOT="${DATASET_ROOT:-/mnt/data/lcx/data/brush/cut-copybook/ctrlworld_dataset}"
 META_ROOT="${META_ROOT:-/mnt/data/lcx/data/brush/cut-copybook/ctrlworld_meta}"
@@ -43,7 +43,7 @@ CUDA_VISIBLE_DEVICES="${CUDA_VISIBLE_DEVICES}" accelerate launch \
   --main_process_port "${MAIN_PROCESS_PORT}" \
   --num_processes "${NUM_PROCESSES}" \
   --mixed_precision "${MIXED_PRECISION}" \
-  scripts/train_wm.py \
+  --module ctrl_world.scripts.train_wm \
   --dataset_type latent \
   --dataset_root_path "${DATASET_ROOT}" \
   --dataset_meta_info_path "${META_ROOT}" \

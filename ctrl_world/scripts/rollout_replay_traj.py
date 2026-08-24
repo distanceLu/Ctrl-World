@@ -9,6 +9,11 @@ from accelerate import Accelerator
 import torch
 
 import sys, os
+from pathlib import Path
+
+if __package__ in {None, ""}:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+
 from ctrl_world.models.pipeline_stable_video_diffusion import StableVideoDiffusionPipeline
 from ctrl_world.models.pipeline_ctrl_world import CtrlWorldDiffusionPipeline
 from ctrl_world.models.ctrl_world import CrtlWorld
@@ -31,7 +36,6 @@ import swanlab
 import mediapy
 import sys
 from scipy.spatial.transform import Rotation as R
-from pathlib import Path
 import bisect
 from functools import lru_cache
 from PIL import Image, ImageDraw
@@ -138,6 +142,8 @@ def _annotation_action_condition(anno, action_cond_key="auto"):
             action_key = "actions"
         elif "policy_action" in anno:
             action_key = "policy_action"
+        elif "states" in anno:
+            action_key = "states"
         else:
             action_key = "eef_pose"
 
@@ -585,8 +591,15 @@ if __name__ == "__main__":
     parser.add_argument('--num_cams', type=int, default=None)
     parser.add_argument('--height', type=int, default=None)
     parser.add_argument('--width', type=int, default=None)
+    parser.add_argument('--fps', type=int, default=None)
+    parser.add_argument('--num_history', type=int, default=None)
+    parser.add_argument('--num_frames', type=int, default=None)
+    parser.add_argument('--action_dim', type=int, default=None)
+    parser.add_argument('--skip_step', type=int, default=None)
+    parser.add_argument('--num_inference_steps', type=int, default=None)
     parser.add_argument('--interact_num', type=int, default=None)
     parser.add_argument('--pred_step', type=int, default=None)
+    parser.add_argument('--save_dir', type=str, default=None)
     parser.add_argument(
         '--label_video_rows',
         type=int,
@@ -716,7 +729,7 @@ if __name__ == "__main__":
         uuid = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
         filename_video = f"{args.save_dir}/{task_name}/video/time_{uuid}_traj_{val_id_i}_{start_idx_i}_{pred_step}_{text_id}.mp4"
         os.makedirs(os.path.dirname(filename_video), exist_ok=True)
-        mediapy.write_video(filename_video, video, fps=4)
+        mediapy.write_video(filename_video, video, fps=args.fps)
         print(f"Saving video to {filename_video}")
         print("##########################################################################")
 

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 from __future__ import annotations
 '''
-example usage:CUDA_VISIBLE_DEVICES=1 /mnt/data/lcx3/envs/merged-env/bin/python scripts/rollout_replay_traj_accerl_pt.py --accerl_dataset_dir /mnt/data/lcx3/AcceRL/tests_dsj/dataset_episode --svd_model_path /mnt/data/lcx3/checkpoint/ctrl_world/svd/svd_model --clip_model_path /mnt/data/lcx3/checkpoint/ctrl_world/clip/clip_model --ckpt_path /mnt/data/lcx3/Ctrl-World/model_ckpt/libero_vla_delta_finetune/2026-07-21T16-40-56_libero_vla_delta_finetune/checkpoint-20000.pt --num_cams 2 --num_history 6 --num_frames 5 --pred_step 5 --height 192 --width 320 --down_sample 1 --skip_step 1 --history_stride 1 --normalize_condition bounds --interact_num 12 --episode_ids 0 --start_idxs 28 --device cuda:0
+example usage:CUDA_VISIBLE_DEVICES=1 /mnt/data/lcx3/envs/merged-env/bin/python -m ctrl_world.scripts.rollout_replay_traj_accerl_pt --accerl_dataset_dir /mnt/data/lcx3/AcceRL/tests_dsj/dataset_episode --svd_model_path /mnt/data/lcx3/checkpoint/ctrl_world/svd/svd_model --clip_model_path /mnt/data/lcx3/checkpoint/ctrl_world/clip/clip_model --ckpt_path /mnt/data/lcx3/Ctrl-World/model_ckpt/libero_vla_delta_finetune/2026-07-21T16-40-56_libero_vla_delta_finetune/checkpoint-20000.pt --num_cams 2 --num_history 6 --num_frames 5 --pred_step 5 --height 192 --width 320 --down_sample 1 --skip_step 1 --history_stride 1 --normalize_condition bounds --interact_num 12 --episode_ids 0 --start_idxs 28 --device cuda:0
 '''
 """
 Replay a trained Ctrl-World checkpoint on AcceRL full-episode .pt data.
