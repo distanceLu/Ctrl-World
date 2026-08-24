@@ -4,17 +4,18 @@ set -euo pipefail
 PROJECT_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
 CONDA_ENV="${CONDA_ENV:-/mnt/data/lcx/envs/lcx-ctrl-world}"
-CKPT_PATH="${CKPT_PATH:-/mnt/data/lcx/Ctrl-World/model_ckpt/brush_pen/2026-07-16T10-46-03_brush_pen/checkpoint-10000.pt}"
+CKPT_PATH="${CKPT_PATH:-/mnt/data/lcx/Ctrl-World/model_ckpt/brush_pen/2026-07-24T19-52-22_brush_pen/checkpoint-20000.pt}"
 SVD_MODEL_PATH="${SVD_MODEL_PATH:-/mnt/data/lcx/models/stabilityai/stable-video-diffusion-img2vid}"
 CLIP_MODEL_PATH="${CLIP_MODEL_PATH:-/mnt/data/lcx/models/openai/clip-vit-base-patch32}"
-DATASET_ROOT_PATH="${DATASET_ROOT_PATH:-/mnt/data/lcx/data/brush/ctrl_world/dataset}"
-DATASET_META_INFO_PATH="${DATASET_META_INFO_PATH:-/mnt/data/lcx/data/brush/ctrl_world/meta}"
-SAVE_DIR="${SAVE_DIR:-/mnt/data/lcx/Ctrl-World/synthetic_traj/brush_pen}"
+DATASET_ROOT_PATH="${DATASET_ROOT_PATH:-/mnt/data/lcx/data/brush/cut-copybook/ctrlworld_dataset}"
+DATASET_META_INFO_PATH="${DATASET_META_INFO_PATH:-/mnt/data/lcx/data/brush/cut-copybook/ctrlworld_meta}"
+SAVE_DIR="${SAVE_DIR:-/mnt/data/lcx/Ctrl-World/synthetic_traj/cut-copybook}"
 
-CUDA_VISIBLE_DEVICES="${CUDA_VISIBLE_DEVICES:-0}"
+CUDA_VISIBLE_DEVICES="${CUDA_VISIBLE_DEVICES:-4}"
 DATASET_NAMES="${DATASET_NAMES:-brush_pen}"
 DATASET_CFGS="${DATASET_CFGS:-brush_pen}"
-VAL_IDS="${VAL_IDS:-4,5,6,11}"
+# Validation episodes selected from the 15 cut-copybook sessions with split seed 2026.
+VAL_IDS="${VAL_IDS:-0,2,9,11}"
 VAL_START_IDXS="${VAL_START_IDXS:-100,100,100,100}"
 
 NUM_CAMS="${NUM_CAMS:-2}"

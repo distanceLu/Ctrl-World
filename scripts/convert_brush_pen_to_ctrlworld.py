@@ -1,18 +1,20 @@
 #!/usr/bin/env python3
 """Convert timestamped Brush Pen sessions to Ctrl-World latent format.
 
-The full-rate ``camera_pool`` stream defines the output timeline. Each pool
-frame is paired with the nearest ``camera_paper_aruco`` frame and TCP pose.
-Camera views are VAE encoded independently; repeated paper-camera matches
-reuse the same latent.
+The full-rate ``camera_pool`` stream defines the output timeline after frames
+earlier than the first ``camera_paper_aruco`` frame are removed. Each remaining
+pool frame is paired with the latest paper-camera frame that is not in the
+future and the nearest TCP pose. Camera views are VAE encoded independently;
+repeated paper-camera matches reuse the same latent.
 
 Execution example:
 
-CUDA_VISIBLE_DEVICES=0 python scripts/convert_brush_pen_to_ctrlworld.py \
-  --src-root /mnt/data/lcx/data/brush/data_collect \
-  --dataset-root /mnt/data/lcx/data/brush/ctrlworld_dataset \
-  --meta-root /mnt/data/lcx/data/brush/ctrlworld_meta \
+CUDA_VISIBLE_DEVICES=4 python scripts/convert_brush_pen_to_ctrlworld.py \
+  --src-root /mnt/data/lcx/data/brush/cut-copybook/ \
+  --dataset-root /mnt/data/lcx/data/brush/cut-copybook/ctrlworld_dataset \
+  --meta-root /mnt/data/lcx/data/brush/cut-copybook/ctrlworld_meta \
   --dataset-name brush_pen \
+  --instruction "fill the printed shape with the brush" \
   --svd-model-path /mnt/data/lcx/models/stabilityai/stable-video-diffusion-img2vid \
   --batch-size 32 \
   --resume
@@ -45,6 +47,8 @@ def _list_timestamped_images(directory: Path) -> tuple[np.ndarray, list[Path]]:
     items: list[tuple[int, Path]] = []
     for path in directory.iterdir():
         if path.suffix.lower() not in IMAGE_SUFFIXES:
+            continue
+        if path.stem.endswith("_400x320"):
             continue
         try:
             items.append((_image_timestamp(path), path))
@@ -97,6 +101,17 @@ def _nearest_indices(reference: np.ndarray, query: np.ndarray) -> np.ndarray:
     left = np.clip(positions - 1, 0, reference.size - 1)
     choose_left = np.abs(query - reference[left]) <= np.abs(reference[right] - query)
     return np.where(choose_left, left, right).astype(np.int64)
+
+
+def _latest_not_after_indices(
+    reference: np.ndarray, query: np.ndarray
+) -> np.ndarray:
+    if reference.ndim != 1 or reference.size == 0:
+        raise ValueError("reference timestamps must be a non-empty 1D array")
+    indices = np.searchsorted(reference, query, side="right") - 1
+    if np.any(indices < 0):
+        raise ValueError("query timestamps must not precede the first reference")
+    return indices.astype(np.int64)
 
 
 def _estimate_fps(timestamps: np.ndarray) -> float:
@@ -187,7 +202,9 @@ def main() -> int:
     parser.add_argument("--meta-root", required=True)
     parser.add_argument("--dataset-name", default="brush_pen")
     parser.add_argument("--svd-model-path", required=True)
-    parser.add_argument("--instruction", default="brush with the pen")
+    parser.add_argument(
+        "--instruction", default="fill the printed shape with the brush"
+    )
     parser.add_argument("--height", type=int, default=192)
     parser.add_argument("--width", type=int, default=320)
     parser.add_argument("--batch-size", type=int, default=32)
@@ -196,14 +213,16 @@ def main() -> int:
     parser.add_argument("--val-ratio", type=float, default=0.167)
     parser.add_argument("--split-seed", type=int, default=2026)
     parser.add_argument(
+        "--warn-paper-age-ms",
         "--warn-paper-gap-ms",
         "--warn-3d-gap-ms",
-        dest="warn_paper_gap_ms",
+        dest="warn_paper_age_ms",
         type=float,
         default=300.0,
         help=(
-            "Warn when the nearest paper-camera frame is farther away than "
-            "this many milliseconds. --warn-3d-gap-ms is retained as an alias."
+            "Warn when the latest causal paper-camera frame is older than "
+            "this many milliseconds. The older gap option names are retained "
+            "as aliases."
         ),
     )
     parser.add_argument("--max-sessions", type=int, default=0)
@@ -244,7 +263,7 @@ def main() -> int:
     val_samples: list[dict] = []
     train_actions: list[np.ndarray] = []
     session_summaries: list[dict] = []
-    warn_gap_units = args.warn_paper_gap_ms * TIMESTAMP_UNITS_PER_SECOND / 1000.0
+    warn_age_units = args.warn_paper_age_ms * TIMESTAMP_UNITS_PER_SECOND / 1000.0
 
     for episode_id, session in enumerate(sessions):
         split = "val" if session in val_sessions else "train"
@@ -258,12 +277,23 @@ def main() -> int:
         paper_ts, paper_paths = _list_timestamped_images(
             session / "camera_paper_aruco"
         )
+        raw_pool_frame_count = len(pool_ts)
+        first_valid_pool_idx = int(
+            np.searchsorted(pool_ts, paper_ts[0], side="left")
+        )
+        pool_ts = pool_ts[first_valid_pool_idx:]
+        pool_paths = pool_paths[first_valid_pool_idx:]
+        if not pool_paths:
+            raise RuntimeError(
+                f"No pool frames at or after the first paper frame in {session}"
+            )
+        dropped_pool_frame_count = raw_pool_frame_count - len(pool_ts)
         pose_ts, poses, bad_pose_rows = _load_pose_csv(
             session / "robot_state" / "tool_pose.csv"
         )
-        paper_idx = _nearest_indices(paper_ts, pool_ts)
+        paper_idx = _latest_not_after_indices(paper_ts, pool_ts)
         pose_idx = _nearest_indices(pose_ts, pool_ts)
-        paper_gap = np.abs(pool_ts - paper_ts[paper_idx])
+        paper_age = pool_ts - paper_ts[paper_idx]
         pose_gap = np.abs(pool_ts - pose_ts[pose_idx])
         action7 = np.concatenate(
             [poses[pose_idx], np.zeros((len(pool_ts), 1), dtype=np.float32)], axis=1
@@ -332,12 +362,15 @@ def main() -> int:
             "source": {
                 "session": rel_session,
                 "camera_order": ["camera_pool", "camera_paper_aruco"],
+                "paper_alignment": "latest_not_after_pool",
+                "raw_pool_frame_count": raw_pool_frame_count,
+                "dropped_pool_frames_before_paper": dropped_pool_frame_count,
                 "pool_frame_names": [path.name for path in pool_paths],
                 "paper_frame_names": [
                     paper_paths[int(index)].name for index in paper_idx
                 ],
                 "pool_timestamps": pool_ts.tolist(),
-                "paper_gap_us": paper_gap.tolist(),
+                "paper_age_us": paper_age.tolist(),
                 "pose_gap_us": pose_gap.tolist(),
             },
         }
@@ -353,27 +386,30 @@ def main() -> int:
         if split == "train":
             train_actions.append(action7)
 
-        over_gap = int(np.count_nonzero(paper_gap > warn_gap_units))
+        over_age = int(np.count_nonzero(paper_age > warn_age_units))
         summary = {
             "episode_id": episode_id,
             "session": rel_session,
             "split": split,
+            "raw_pool_frame_count": raw_pool_frame_count,
+            "dropped_pool_frames_before_paper": dropped_pool_frame_count,
             "num_pool_frames": len(pool_ts),
             "num_paper_frames": len(paper_ts),
             "num_unique_paper_matches": int(np.unique(paper_idx).size),
             "repeated_paper_ratio": float(1.0 - np.unique(paper_idx).size / len(pool_ts)),
             "pool_fps": _estimate_fps(pool_ts),
-            "max_paper_gap_ms": float(paper_gap.max() / 1000.0),
-            "p95_paper_gap_ms": float(np.percentile(paper_gap, 95) / 1000.0),
-            "num_paper_gap_warnings": over_gap,
+            "max_paper_age_ms": float(paper_age.max() / 1000.0),
+            "p95_paper_age_ms": float(np.percentile(paper_age, 95) / 1000.0),
+            "num_paper_age_warnings": over_age,
             "max_pose_gap_ms": float(pose_gap.max() / 1000.0),
             "bad_pose_rows": bad_pose_rows,
         }
         session_summaries.append(summary)
         print(
-            f"[{split}] {rel_session}: pool={len(pool_ts)}, paper={len(paper_ts)}, "
+            f"[{split}] {rel_session}: pool={len(pool_ts)} "
+            f"(dropped_before_paper={dropped_pool_frame_count}), paper={len(paper_ts)}, "
             f"fps={summary['pool_fps']:.2f}, repeated_paper={summary['repeated_paper_ratio']:.1%}, "
-            f"paper_gap>={args.warn_paper_gap_ms:g}ms: {over_gap}"
+            f"paper_age>={args.warn_paper_age_ms:g}ms: {over_age}"
         )
 
     (meta_dir / "train_sample.json").write_text(
@@ -402,7 +438,8 @@ def main() -> int:
         "height": args.height,
         "width": args.width,
         "sample_stride": args.sample_stride,
-        "warn_paper_gap_ms": args.warn_paper_gap_ms,
+        "paper_alignment": "latest_not_after_pool",
+        "warn_paper_age_ms": args.warn_paper_age_ms,
         "recommended_fps": float(np.median(pool_fps_values)),
         "sessions": session_summaries,
     }

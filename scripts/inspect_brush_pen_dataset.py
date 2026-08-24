@@ -47,8 +47,9 @@ def _preview(
         row.paste(images[0], (0, 24))
         row.paste(images[1], (320, 24))
         draw = ImageDraw.Draw(row)
-        gap_ms = source["paper_gap_us"][index] / 1000.0
-        draw.text((4, 4), f"frame={index} paper_gap={gap_ms:.1f}ms", fill="white")
+        paper_ages = source.get("paper_age_us", source.get("paper_gap_us", []))
+        age_ms = paper_ages[index] / 1000.0
+        draw.text((4, 4), f"frame={index} paper_age={age_ms:.1f}ms", fill="white")
         rows.append(row)
     canvas = Image.new("RGB", (640, 216 * len(rows)), "black")
     for row_index, row in enumerate(rows):
@@ -87,7 +88,10 @@ def main() -> int:
 
     actions = np.asarray(annotation["states"], dtype=np.float32)
     source = annotation.get("source", {})
-    paper_gaps = np.asarray(source.get("paper_gap_us", []), dtype=np.float64)
+    paper_ages = np.asarray(
+        source.get("paper_age_us", source.get("paper_gap_us", [])),
+        dtype=np.float64,
+    )
     pose_gaps = np.asarray(source.get("pose_gap_us", []), dtype=np.float64)
     matched_paper = source.get("paper_frame_names", [])
     report = {
@@ -109,13 +113,13 @@ def main() -> int:
             if matched_paper
             else None
         ),
-        "p95_paper_gap_ms": (
-            float(np.percentile(paper_gaps, 95) / 1000.0)
-            if paper_gaps.size
+        "p95_paper_age_ms": (
+            float(np.percentile(paper_ages, 95) / 1000.0)
+            if paper_ages.size
             else None
         ),
-        "max_paper_gap_ms": (
-            float(paper_gaps.max() / 1000.0) if paper_gaps.size else None
+        "max_paper_age_ms": (
+            float(paper_ages.max() / 1000.0) if paper_ages.size else None
         ),
         "max_pose_gap_ms": (
             float(pose_gaps.max() / 1000.0) if pose_gaps.size else None
