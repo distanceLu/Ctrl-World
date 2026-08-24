@@ -49,6 +49,10 @@ CUDA_VISIBLE_DEVICES=0,1 \
     --log_backend tensorboard \
     --tag libero_spatial
 '''
+'''
+用上次一最好的模型加载微调过的decoder
+MPLCONFIGDIR=/tmp/ctrlworld-matplotlib CUDA_VISIBLE_DEVICES=0,1 accelerate launch --num_processes 2 --main_process_port 29517 scripts/train_wm_accerl_pt.py --accerl_dataset_dir /mnt/data/lcx3/AcceRL/tests_dsj/dataset_episode --svd_model_path /mnt/data/lcx3/checkpoint/ctrl_world/svd/svd_model --clip_model_path /mnt/data/lcx3/checkpoint/ctrl_world/clip/clip_model --ckpt_path /mnt/data/lcx3/Ctrl-World/model_ckpt/libero_spatial/2026-07-21T16-40-56_libero_vla_delta_finetune/best_val_loss.pt --vae_decoder_checkpoint /mnt/data/lcx3/Ctrl-World/model_ckpt/vae_decoder_libero/deterministic_full_stage2/best_decoder.pt --keep_action_encoder --condition_mode action --normalize_condition bounds --stat_output_path /mnt/data/lcx3/Ctrl-World/model_ckpt/libero_spatial/2026-07-21T16-40-56_libero_vla_delta_finetune/condition_stat.json --num_cams 2 --height 192 --width 320 --num_history 6 --num_frames 5 --down_sample 1 --skip_choices 1 --skip_his_multiplier 1 --skip_his_zero_prob 0 --val_ratio 0.1 --split_seed 7 --train_batch_size 4 --gradient_accumulation_steps 1 --num_workers 2 --episode_cache_size 1 --mixed_precision bf16 --learning_rate 5e-7 --max_train_steps 50000 --log_steps 100 --validation_steps 1000 --validation_loss_batches 10 --video_num 1 --checkpointing_steps 1000 --save_best_val_checkpoint --eval_metrics ssim,lpips,psnr --log_backend tensorboard --tag libero_spatial
+'''
 """
 Train Ctrl-World directly from AcceRL LIBERO rollout .pt episodes.
 
